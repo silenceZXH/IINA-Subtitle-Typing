@@ -1,0 +1,194 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>100LS Studio — 全平台英语精听与循环跟读工作台</title>
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- 顶部控制与 100LS 五阶段切换栏 -->
+    <header class="topbar">
+      <div class="brand-area">
+        <div class="logo-mark">100LS</div>
+        <div class="media-meta">
+          <div class="media-title" id="media-title">未加载媒体 — 拖入视频+字幕，或点击右侧「演示场景」</div>
+          <div class="media-sub">
+            <span class="badge hash-badge" id="media-hash">HASH: --------</span>
+            <span class="badge source-badge" id="source-badge">IDLE</span>
+            <span class="badge loop-badge" id="loop-state-badge">STATE: IDLE</span>
+          </div>
+        </div>
+      </div>
+
+      <nav class="stage-bar" id="stage-bar" aria-label="100LS 训练五阶段">
+        <button class="stage-pill" data-stage="1" title="视频黑幕遮挡+无字幕，建立语速与语调直觉">
+          <span class="stage-num">S1</span> 盲听磨耳
+        </button>
+        <button class="stage-pill" data-stage="2" title="画面开启+仅中文字幕，扫清语义盲区">
+          <span class="stage-num">S2</span> 母语透视
+        </button>
+        <button class="stage-pill" data-stage="3" title="仅英文字幕，点击任意单词即时查词并收藏">
+          <span class="stage-num">S3</span> 原声查词
+        </button>
+        <button class="stage-pill active" data-stage="4" title="逐句听写死磕，打对放行，退格≥2自动进集训营">
+          <span class="stage-num">S4</span> 逐句死磕
+        </button>
+        <button class="stage-pill" data-stage="5" title="关闭全部字幕，每段播完留白1.5秒开口影子跟读">
+          <span class="stage-num">S5</span> 脱稿跟读
+        </button>
+      </nav>
+
+      <div class="top-actions">
+        <label class="btn ghost">
+          载入视频/字幕
+          <input type="file" id="file-picker" multiple accept=".mp4,.mkv,.webm,.mov,.mp3,.wav,.srt,.ass,.ssa,.vtt,.json" hidden />
+        </label>
+        <button class="btn accent" id="demo-btn">载入演示场景</button>
+      </div>
+    </header>
+
+    <!-- 主工作区：左侧大幕与集训营导航 + 右侧影院精听台 -->
+    <main class="workspace">
+      <aside class="sidebar">
+        <div class="sidebar-tabs">
+          <button class="tab-btn active" data-filter="all" id="tab-all">全部对话块 <span id="count-all">0</span></button>
+          <button class="tab-btn" data-filter="weak" id="tab-weak">集训营 <span id="count-weak">0</span></button>
+          <button class="tab-btn" data-filter="vocab" id="tab-vocab">生词本 <span id="count-vocab">0</span></button>
+        </div>
+
+        <div class="chunk-list" id="chunk-list">
+          <div class="empty-hint">
+            将同名的 <code>.mp4/.mkv</code> 与 <code>.srt/.ass/.vtt</code> 一起拖入窗口，或直接拖入 <code>.100ls.json</code> 同步包。
+          </div>
+        </div>
+
+        <div class="export-bar">
+          <div class="export-label">跨端协同与沉淀导出</div>
+          <div class="export-buttons">
+            <button class="btn mini" id="export-json-btn" title="导出 .100ls.json 推送至 Android TV">.100ls.json</button>
+            <button class="btn mini" id="export-anki-btn" title="导出 Anki 记忆卡片 (.csv)">Anki CSV</button>
+            <button class="btn mini" id="export-md-btn" title="导出排版精美的 Markdown 精听笔记">MD 笔记</button>
+          </div>
+        </div>
+      </aside>
+
+      <section class="stage-center">
+        <!-- 视频视窗（含 Stage 1 黑幕遮罩与 Stage 5 跟读倒计时环） -->
+        <div class="viewport-card" id="drop-zone">
+          <video id="video-player" playsinline></video>
+
+          <!-- 无本地视频文件时的声学可视化背板 -->
+          <div class="synth-backdrop" id="synth-backdrop">
+            <div class="wave-bars" id="wave-bars">
+              <span></span><span></span><span></span><span></span><span></span><span></span><span></span>
+            </div>
+            <div class="synth-caption" id="synth-caption">纯字幕/内置原声朗读演练模式（可随时拖入本地视频绑定画面）</div>
+          </div>
+
+          <!-- Stage 1 纯盲听黑幕罩 -->
+          <div class="blind-curtain hidden" id="blind-curtain">
+            <div class="curtain-icon">🎧</div>
+            <div class="curtain-title">Stage 1 · 纯盲听磨耳模式</div>
+            <div class="curtain-desc">画面与字幕已屏蔽，专注捕捉连读、弱读、重音与情绪起伏（薄弱句自动循环 2 次）</div>
+          </div>
+
+          <!-- Stage 5 影子跟读留白提示 -->
+          <div class="shadow-prompt hidden" id="shadow-prompt">
+            <div class="shadow-ring">🎙️</div>
+            <div class="shadow-text">请立即大声模仿刚才那句话的语调！（1.5s 跟读留白）</div>
+          </div>
+
+          <!-- 视频底部控制条 -->
+          <div class="transport-bar">
+            <div class="transport-left">
+              <button class="btn icon-btn" id="prev-btn" title="上一对话块 (Ctrl+←)">⏮</button>
+              <button class="btn icon-btn primary" id="play-btn" title="播放/暂停">▶</button>
+              <button class="btn icon-btn" id="replay-btn" title="毫秒级重听本段 (Tab)">↻ 重听</button>
+              <button class="btn icon-btn" id="next-btn" title="下一对话块 (Ctrl+→)">⏭</button>
+              <span class="time-readout" id="time-readout">00:00.0 / 00:00.0</span>
+            </div>
+
+            <div class="transport-right">
+              <label class="ctrl-item" title="scaletempo2 / preservesPitch 倍速不变调">
+                倍速
+                <select id="speed-select">
+                  <option value="0.5">0.5x</option>
+                  <option value="0.75">0.75x</option>
+                  <option value="0.9">0.9x</option>
+                  <option value="1" selected>1.0x</option>
+                  <option value="1.15">1.15x</option>
+                  <option value="1.25">1.25x</option>
+                  <option value="1.5">1.5x</option>
+                </select>
+              </label>
+
+              <div class="ctrl-item" title="全局时间轴偏移微调（步长 ±100ms）">
+                轴偏移
+                <button class="btn tiny" id="offset-minus">-100ms</button>
+                <span class="offset-val" id="offset-val">0ms</span>
+                <button class="btn tiny" id="offset-plus">+100ms</button>
+              </div>
+
+              <button class="btn tiny flag-btn" id="flag-hard-btn" title="加入/移出薄弱句集训营 (Alt+W)">
+                🔥 标记薄弱
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <!-- 底部训练交互舱（随 Stage 1~5 动态切换行为） -->
+        <div class="trainer-deck">
+          <div class="deck-header">
+            <div class="chunk-indicator" id="chunk-indicator">Scene - · Chunk -</div>
+            <div class="deck-metrics" id="deck-metrics">
+              <span>循环次数: <strong id="metric-plays">0</strong></span>
+              <span>退格修正: <strong id="metric-backspaces">0</strong></span>
+              <span>匹配度: <strong id="metric-sim">100%</strong></span>
+            </div>
+          </div>
+
+          <!-- 字幕显示与点词查词区 -->
+          <div class="subtitle-display" id="subtitle-display">
+            载入媒体或点击右上角「载入演示场景」，立即体验 100LS 五步训练闭环。
+          </div>
+          <div class="cn-sub-display hidden" id="cn-sub-display"></div>
+
+          <!-- Stage 3 点词查词气泡卡 -->
+          <div class="vocab-popover hidden" id="vocab-popover">
+            <div class="vocab-head">
+              <div>
+                <span class="vocab-word" id="pop-word">word</span>
+                <span class="vocab-phonetic" id="pop-phonetic">/wɜːrd/</span>
+              </div>
+              <button class="btn tiny" id="pop-speak-btn">🔊 发音</button>
+            </div>
+            <input type="text" id="pop-def-input" class="vocab-def-input" placeholder="释义（可自定义修改）" />
+            <div class="vocab-actions">
+              <button class="btn mini accent" id="pop-save-btn">+ 收藏到生词本</button>
+              <button class="btn mini ghost" id="pop-close-btn">关闭</button>
+            </div>
+          </div>
+
+          <!-- Stage 4 听写死磕输入区 -->
+          <div class="typing-zone" id="typing-zone">
+            <input
+              type="text"
+              id="typing-input"
+              placeholder="Stage 4 逐句听写：听完自动暂停，在此输入英文台词（忽略大小写与标点，Tab 重听，Enter 通关下一句）"
+              autocomplete="off"
+              spellcheck="false"
+            />
+            <div class="typing-hint" id="typing-hint">
+              快捷键：<kbd>Tab</kbd> 毫秒回跳重听 · <kbd>Enter</kbd> 校验放行 · <kbd>Shift+Enter</kbd> 跳过本段 · <kbd>Alt+W</kbd> 标记薄弱句（退格 ≥ 2 次自动入营）
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <script type="module" src="./app.js"></script>
+</body>
+</html>

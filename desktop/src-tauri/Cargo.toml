@@ -1,0 +1,18 @@
+[package]
+name = "ls100-desktop"
+version = "1.0.0"
+description = "100LS Cross-Platform English Intensive Listening & Shadowing Studio (macOS / Windows)"
+authors = ["Aaron"]
+edition = "2021"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = ["protocol-asset"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+rusqlite = { version = "0.32", features = ["bundled"] }
+regex = "1"
+thiserror = "1"
+chrono = "0.4"

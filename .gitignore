@@ -1,7 +1,33 @@
-# macOS
+# macOS & Editor
 .DS_Store
-._*
+.idea/
+.vscode/
+*.swp
 
-# 打包产物（build.sh 生成到 dist/）
-dist/
-*.iinaplgz
+# Unpacked macOS .app directory in releases (zipped bundle is tracked)
+releases/*.app/
+releases/*.idsig
+releases/*.dmg
+
+# IINA Plugin temp package artifacts in root
+/*.iinaplgz
+
+# Desktop (Tauri / Rust / Node)
+desktop/node_modules/
+desktop/src-tauri/target/
+desktop/src-tauri/gen/
+
+# Android TV (Gradle / Kotlin)
+android-tv/.gradle/
+android-tv/build/
+android-tv/app/build/
+android-tv/local.properties
+android-tv/*.iml
+
+# Local-First SQLite databases & user media
+*.sqlite3
+*.sqlite3-shm
+*.sqlite3-wal
+*.db
+*.mp4
+*.mkv

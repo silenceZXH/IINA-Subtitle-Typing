@@ -2,7 +2,7 @@
 <html lang="zh-CN">
 <head>
   <meta charset="UTF-8">
-  <title>字幕打字练习 - 内嵌模式</title>
+  <title>100LS 字幕打字练习 - 内嵌模式</title>
   <style>
     * { box-sizing: border-box; margin: 0; padding: 0; }
     html, body {
@@ -13,7 +13,6 @@
       font-family: -apple-system, "PingFang SC", "Helvetica Neue", sans-serif;
       color: #fff;
     }
-    /* 面板固定在视频底部 */
     .panel-wrap {
       position: absolute;
       left: 50%;
@@ -23,16 +22,16 @@
       max-width: 1100px;
     }
     .panel {
-      background: rgba(0, 0, 0, 0.72);
-      backdrop-filter: blur(12px);
-      -webkit-backdrop-filter: blur(12px);
+      background: rgba(10, 12, 18, 0.78);
+      backdrop-filter: blur(14px);
+      -webkit-backdrop-filter: blur(14px);
       border-radius: 14px;
       padding: 14px 18px 12px;
       display: flex;
       flex-direction: column;
       gap: 9px;
-      border: 1px solid rgba(255,255,255,0.08);
-      box-shadow: 0 8px 32px rgba(0,0,0,0.4);
+      border: 1px solid rgba(255,255,255,0.1);
+      box-shadow: 0 10px 36px rgba(0,0,0,0.45);
     }
     .top-bar {
       display: flex;
@@ -41,10 +40,11 @@
       font-size: 12px;
       color: rgba(255,255,255,0.55);
     }
-    .top-bar .title { font-weight: 600; color: rgba(255,255,255,0.85); font-size: 13px; }
-    .top-bar .progress { color: rgba(255,255,255,0.5); }
-    .stats { font-size: 12px; color: rgba(255,255,255,0.55); }
+    .top-bar .title { font-weight: 600; color: rgba(255,255,255,0.9); font-size: 13px; letter-spacing: 0.3px; }
+    .top-bar .progress { color: rgba(255,255,255,0.6); font-variant-numeric: tabular-nums; }
+    .stats { font-size: 12px; color: rgba(255,255,255,0.58); }
     .stats .hint { color: #60a5fa; font-weight: 600; }
+    .stats .warn { color: #fbbf24; font-weight: 600; }
     .target {
       font-family: "JetBrains Mono", "Menlo", "SF Mono", monospace;
       font-size: 21px;
@@ -57,10 +57,10 @@
     .target .char { transition: color 0.08s; }
     .target .char.correct { color: #4ade80; }
     .target .char.wrong { color: #f87171; text-decoration: underline; }
-    .target .char.pending { color: rgba(255,255,255,0.35); }
-    .target .char.skip { color: rgba(255,255,255,0.18); }
+    .target .char.pending { color: rgba(255,255,255,0.38); border-bottom: 1px dashed rgba(255,255,255,0.18); }
+    .target .char.skip { color: rgba(255,255,255,0.22); }
     .target.blind {
-      color: rgba(255,255,255,0.5);
+      color: rgba(255,255,255,0.55);
       font-style: italic;
       font-size: 16px;
       min-height: 28px;
@@ -76,27 +76,33 @@
       background: rgba(255,255,255,0.07);
       color: #fff;
       caret-color: #60a5fa;
+      transition: border-color 0.15s, transform 0.08s;
     }
     input:focus { border-color: #60a5fa; background: rgba(255,255,255,0.11); }
+    input.shake { border-color: #f87171; animation: shake 0.24s ease-in-out; }
     input::placeholder { color: rgba(255,255,255,0.28); }
     input:disabled { background: rgba(255,255,255,0.04); color: rgba(255,255,255,0.4); border-color: rgba(255,255,255,0.15); }
+    @keyframes shake {
+      0%, 100% { transform: translateX(0); }
+      25% { transform: translateX(-5px); }
+      75% { transform: translateX(5px); }
+    }
     .actions { display: flex; gap: 6px; flex-wrap: wrap; }
     button {
       padding: 5px 11px;
       border: none;
       border-radius: 6px;
       background: rgba(255,255,255,0.11);
-      color: rgba(255,255,255,0.85);
+      color: rgba(255,255,255,0.88);
       font-size: 12px;
       cursor: pointer;
       white-space: nowrap;
     }
-    button:hover:not(:disabled) { background: rgba(255,255,255,0.2); }
-    button.primary { background: #3b82f6; color: #fff; }
+    button:hover:not(:disabled) { background: rgba(255,255,255,0.22); }
+    button.primary { background: #3b82f6; color: #fff; font-weight: 500; }
     button.primary:hover:not(:disabled) { background: #2563eb; }
-    button.secondary { background: rgba(255,255,255,0.08); color: rgba(255,255,255,0.7); }
     button.danger { background: rgba(239,68,68,0.55); color: #fff; }
-    button.danger:hover:not(:disabled) { background: rgba(239,68,68,0.75); }
+    button.danger:hover:not(:disabled) { background: rgba(239,68,68,0.78); }
     button:disabled { opacity: 0.4; cursor: not-allowed; }
     .done-screen {
       text-align: center;
@@ -104,7 +110,7 @@
       font-size: 17px;
       color: #4ade80;
     }
-    .done-screen .big { font-size: 30px; margin-bottom: 8px; }
+    .done-screen .big { font-size: 28px; margin-bottom: 8px; font-weight: 600; }
     .hidden { display: none !important; }
   </style>
 </head>
@@ -112,21 +118,23 @@
   <div class="panel-wrap">
     <div class="panel" id="panel">
       <div class="top-bar">
-        <span class="title">字幕打字练习</span>
+        <span class="title">100LS 字幕打字跟读</span>
         <span class="progress" id="progress">等待加载...</span>
       </div>
       <div class="stats" id="stats"></div>
 
       <div class="target" id="target">等待字幕加载...</div>
 
-      <input type="text" id="input" placeholder="在此输入..." autocomplete="off" autofocus data-clickable>
+      <input type="text" id="input" placeholder="跟着原声输入台词..." autocomplete="off" spellcheck="false" autofocus data-clickable>
 
       <div class="actions">
         <button class="primary" id="done-btn" data-clickable onclick="window.__onDone()">完成 (Enter)</button>
+        <button data-clickable onclick="window.__onReplay()">重听 (Tab)</button>
         <button data-clickable onclick="window.__onSkip()">跳过</button>
         <button data-clickable onclick="window.__onReset()">重置</button>
         <button data-clickable onclick="window.__onPrev()">上一句</button>
         <button data-clickable onclick="window.__onNext()">下一句</button>
+        <button data-clickable onclick="window.__onBlind()">盲打</button>
         <button data-clickable onclick="window.__onWindowMode()">窗口模式</button>
         <button class="danger" data-clickable onclick="window.__onClose()">关闭</button>
       </div>
@@ -151,43 +159,52 @@
     let currentTotal = 0;
     let blindMode = false;
     let correctionsCount = 0;
+    let peakErrors = 0;
     let alreadySubmitted = false;
     let receivedSentence = false;
     let blindResultShown = false;
 
-    function log(msg) {
-      console.log("[overlay-input] " + msg);
+    // 标点符号真正豁免：只比对字母、数字、中日文及单词间单空格
+    function isWordChar(ch) {
+      return /[a-zA-Z0-9\u4e00-\u9fff\u3040-\u30ff]/.test(ch);
     }
 
-    // ============ 标点豁免 ============
-    function isComparableChar(ch) {
-      return /[a-zA-Z0-9 ,.，。\u4e00-\u9fff\u3040-\u30ff]/.test(ch);
+    function tokenizeComparable(str) {
+      const tokens = [];
+      let prevSpace = true;
+      for (let i = 0; i < str.length; i++) {
+        const ch = str[i];
+        if (isWordChar(ch)) {
+          tokens.push({ char: ch.toLowerCase(), rawIndex: i });
+          prevSpace = false;
+        } else if (/\s/.test(ch) && !prevSpace) {
+          tokens.push({ char: " ", rawIndex: i });
+          prevSpace = true;
+        }
+      }
+      if (tokens.length > 0 && tokens[tokens.length - 1].char === " ") {
+        tokens.pop();
+      }
+      return tokens;
     }
 
     function normalizeForCompare(str) {
-      let result = "";
-      for (const ch of str) {
-        if (isComparableChar(ch)) {
-          result += ch.toLowerCase();
-        }
-      }
-      return result;
+      return tokenizeComparable(str).map((t) => t.char).join("");
     }
 
-    // ============ 发送动作到 plugin ============
     function sendAction(type, extra) {
-      const data = Object.assign({ type }, extra || {});
-      log("发送 action: " + type);
       try {
-        iina.postMessage("action", data);
-      } catch (e) {
-        log("postMessage 失败: " + e);
-      }
+        iina.postMessage("action", Object.assign({ type }, extra || {}));
+      } catch (e) {}
     }
 
-    // ============ 接收 plugin 推送 ============
+    function updateDefaultHint() {
+      statsEl.innerHTML = blindMode
+        ? '<span class="hint">盲打模式</span>：画面字幕已隐藏，凭听感默写后按 Enter 对答案'
+        : '<span class="hint">整句打对按 Enter 放行</span>（忽略大小写与标点，Tab 重听，Shift+Enter 强制放行）';
+    }
+
     iina.onMessage("load-sentence", (data) => {
-      log("收到 load-sentence: idx=" + data.index + ", total=" + data.total);
       receivedSentence = true;
       alreadySubmitted = false;
       blindResultShown = false;
@@ -196,12 +213,11 @@
       currentTotal = data.total || 0;
       blindMode = !!data.blindMode;
       correctionsCount = 0;
+      peakErrors = 0;
 
-      const isEmbedded = (data.index < 0);
+      const isEmbedded = data.index < 0;
       progressEl.textContent = isEmbedded ? "内嵌字幕模式" : `${currentIndex + 1} / ${currentTotal}`;
-      statsEl.innerHTML = blindMode
-        ? '<span class="hint">盲打模式</span>：凭记忆打字，按 Enter 查看比对结果'
-        : '<span class="hint">打完按 Enter 提交</span>（忽略大小写，标点可跳过）';
+      updateDefaultHint();
       doneBtn.textContent = blindMode ? "查看结果 (Enter)" : "完成 (Enter)";
 
       inputEl.disabled = false;
@@ -218,7 +234,6 @@
     });
 
     iina.onMessage("practice-finished", (data) => {
-      log("收到 practice-finished");
       doneScreen.classList.remove("hidden");
       if (data && data.embedded) {
         document.getElementById("done-stats").textContent = `共完成 ${data.total} 句`;
@@ -231,47 +246,54 @@
       document.querySelector(".actions").classList.add("hidden");
     });
 
-    // ============ 渲染目标句 ============
     function renderTarget(rawTyped) {
       if (blindMode) {
         targetEl.classList.add("blind");
-        targetEl.textContent = "盲打模式：原句已隐藏，凭记忆输入，按 Enter 提交。";
+        targetEl.textContent = "盲打模式：原句已隐藏，凭听觉记忆输入，按 Enter 查看红绿比对。";
         return;
       }
       targetEl.classList.remove("blind");
       targetEl.innerHTML = "";
 
+      const targetTokens = tokenizeComparable(currentTarget);
+      const indexMap = new Map();
+      targetTokens.forEach((tok, idx) => indexMap.set(tok.rawIndex, idx));
+
       const normalizedTyped = normalizeForCompare(rawTyped);
-      let typedIdx = 0;
+      let currentErrors = 0;
 
       for (let i = 0; i < currentTarget.length; i++) {
         const ch = currentTarget[i];
-
         if (ch === "\n") {
           targetEl.appendChild(document.createElement("br"));
           continue;
         }
-
         const span = document.createElement("span");
-        if (isComparableChar(ch)) {
+        if (indexMap.has(i)) {
+          const tokIdx = indexMap.get(i);
+          const expected = targetTokens[tokIdx].char;
           let cls = "char ";
-          if (typedIdx < normalizedTyped.length) {
-            cls += normalizedTyped[typedIdx] === ch.toLowerCase() ? "correct" : "wrong";
+          if (tokIdx < normalizedTyped.length) {
+            if (normalizedTyped[tokIdx] === expected) {
+              cls += "correct";
+            } else {
+              cls += "wrong";
+              currentErrors++;
+            }
           } else {
             cls += "pending";
           }
           span.className = cls;
           span.textContent = ch === " " ? "\u00A0" : ch;
-          typedIdx++;
         } else {
           span.className = "char skip";
           span.textContent = ch === " " ? "\u00A0" : ch;
         }
         targetEl.appendChild(span);
       }
+      if (currentErrors > peakErrors) peakErrors = currentErrors;
     }
 
-    // ============ 输入处理 ============
     inputEl.addEventListener("input", () => {
       renderTarget(inputEl.value);
     });
@@ -279,104 +301,90 @@
     inputEl.addEventListener("keydown", (e) => {
       if (e.key === "Backspace") {
         correctionsCount++;
-      }
-      if (e.key === "Enter") {
+      } else if (e.key === "Tab") {
+        e.preventDefault();
+        sendAction("replay");
+      } else if (e.key === "Enter") {
         e.preventDefault();
         if (!alreadySubmitted) {
-          alreadySubmitted = true;
-          submitCorrect();
+          submitCorrect(e.shiftKey);
         }
       }
     });
 
-    function submitCorrect() {
+    function triggerRejectHint(msg) {
+      inputEl.classList.remove("shake");
+      void inputEl.offsetWidth;
+      inputEl.classList.add("shake");
+      statsEl.innerHTML = `<span class="warn">${msg}</span>（按 Shift+Enter 或点「跳过」可强制放行）`;
+    }
+
+    function submitCorrect(forcePass) {
       if (blindMode && !blindResultShown) {
         blindResultShown = true;
         const wasBlind = true;
         blindMode = false;
         renderTarget(inputEl.value);
         blindMode = wasBlind;
-        statsEl.innerHTML = '<span class="hint">查看红绿结果，按 Enter 或点"确认并继续"进入下一句</span>';
-        doneBtn.textContent = "确认并继续 (Enter)";
+        statsEl.innerHTML = '<span class="hint">请核对红绿结果，再按一次 Enter 进入下一句</span>';
+        doneBtn.textContent = "确认下一句 (Enter)";
         doneBtn.disabled = false;
         alreadySubmitted = false;
-        log("盲打结果已展示，等待确认");
+        return;
+      }
+
+      const normalizedTyped = normalizeForCompare(inputEl.value);
+      const normalizedTarget = normalizeForCompare(currentTarget);
+
+      let mismatch = 0;
+      const len = Math.min(normalizedTyped.length, normalizedTarget.length);
+      for (let i = 0; i < len; i++) {
+        if (normalizedTyped[i] !== normalizedTarget[i]) mismatch++;
+      }
+      mismatch += Math.abs(normalizedTyped.length - normalizedTarget.length);
+
+      if (!blindMode && !forcePass && normalizedTarget.length > 0 && mismatch > 0) {
+        triggerRejectHint(
+          normalizedTyped.length < normalizedTarget.length
+            ? "句子尚未输入完整，请继续补全"
+            : "还有标红字符未修正，打对后才能放行"
+        );
         return;
       }
 
       alreadySubmitted = true;
-      const normalizedTyped = normalizeForCompare(inputEl.value);
-      const normalizedTarget = normalizeForCompare(currentTarget);
-
-      let errors = 0;
-      const len = Math.min(normalizedTyped.length, normalizedTarget.length);
-      for (let i = 0; i < len; i++) {
-        if (normalizedTyped[i] !== normalizedTarget[i]) errors++;
-      }
-      errors += Math.abs(normalizedTyped.length - normalizedTarget.length);
-
+      const reportedErrors = Math.max(mismatch, peakErrors);
       inputEl.disabled = true;
       doneBtn.disabled = true;
-
-      log("提交 typed-correct: errors=" + errors + ", corrections=" + correctionsCount);
-      sendAction("typed-correct", { index: currentIndex, errors, corrections: correctionsCount });
+      sendAction("typed-correct", {
+        index: currentIndex,
+        errors: reportedErrors,
+        corrections: correctionsCount,
+      });
     }
 
-    // ============ 按钮处理 ============
-    window.__onDone = function() {
-      log("点击 完成");
-      if (alreadySubmitted) return;
-      submitCorrect();
+    window.__onDone = function () {
+      if (!alreadySubmitted) submitCorrect(false);
     };
-    window.__onSkip = function() {
-      log("点击 跳过");
-      sendAction("skip");
-    };
-    window.__onReset = function() {
-      log("点击 重置");
-      sendAction("reset");
-    };
-    window.__onPrev = function() {
-      log("点击 上一句");
-      sendAction("prev");
-    };
-    window.__onNext = function() {
-      log("点击 下一句");
-      sendAction("next");
-    };
-    window.__onWindowMode = function() {
-      log("点击 切换到窗口模式");
-      sendAction("switch-to-window");
-    };
-    window.__onClose = function() {
-      log("点击 关闭");
-      sendAction("window-closed");
-    };
+    window.__onReplay = function () { sendAction("replay"); inputEl.focus(); };
+    window.__onSkip = function () { sendAction("skip"); };
+    window.__onReset = function () { sendAction("reset"); };
+    window.__onPrev = function () { sendAction("prev"); };
+    window.__onNext = function () { sendAction("next"); };
+    window.__onBlind = function () { sendAction("toggle-blind"); inputEl.focus(); };
+    window.__onWindowMode = function () { sendAction("switch-to-window"); };
+    window.__onClose = function () { sendAction("window-closed"); };
 
-    // ============ 窗口加载完成 ============
-    log("overlay 加载完成，发送 overlay-ready");
     iina.postMessage("overlay-ready", {});
+    setTimeout(() => { try { inputEl.focus(); } catch (e) {} }, 250);
 
-    // 尝试自动聚焦输入框
-    setTimeout(() => {
-      try { inputEl.focus(); } catch (e) {}
-    }, 300);
-
-    // Fallback: 请求当前句
     let requestCount = 0;
     const requestTimer = setInterval(() => {
-      if (receivedSentence) {
+      if (receivedSentence || ++requestCount > 8) {
         clearInterval(requestTimer);
         return;
       }
-      requestCount++;
-      if (requestCount <= 8) {
-        log(`fallback: 请求当前句 (${requestCount}/8)`);
-        iina.postMessage("request-current", {});
-      } else {
-        clearInterval(requestTimer);
-        log("fallback: 8 次请求无响应");
-      }
+      iina.postMessage("request-current", {});
     }, 250);
 
     renderTarget("");

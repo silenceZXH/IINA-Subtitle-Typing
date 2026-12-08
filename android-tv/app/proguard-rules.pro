@@ -1,0 +1,4 @@
+-keepattributes *Annotation*,InnerClasses,Signature
+-keep class com.aaron.ls100.tv.domain.** { *; }
+-dontwarn io.ktor.**
+-dontwarn org.slf4j.**

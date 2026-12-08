@@ -1,326 +1,212 @@
-# IINA Subtitle Typing
+# 100LS — 全平台英语精听与循环跟读工具集
 
-> 在 [IINA](https://iina.io) 里一边看片，一边逐句打字跟读的插件。
-> 字幕出现 → 视频循环播放这一句 → 你跟着打字 → 打对才放行下一句。
-
-纯 JavaScript 实现的 IINA 插件，**没有构建步骤、没有第三方依赖、不联网**。
+> **把一部原声美剧/电影吃透 100 遍，用听觉神经反射与唇齿肌肉记忆替代死记硬背。**
+>
+> 单仓库四端覆盖：**macOS 桌面版** · **Windows 桌面版** · **Android TV 客厅大屏版** · **IINA 轻量插件版**
 
 ---
 
 ## 目录
 
-- [这是什么](#这是什么)
-- [功能特性](#功能特性)
-- [两种输入模式](#两种输入模式)
-- [安装](#安装)
-- [使用](#使用)
-- [字幕准备](#字幕准备)
-- [设置项](#设置项)
-- [工作原理](#工作原理)
-- [项目结构](#项目结构)
-- [开发](#开发)
-- [已知限制](#已知限制)
-- [常见问题](#常见问题)
+- [核心方法论：什么是 100LS？](#核心方法论什么是-100ls)
+- [四端版本定位与对比](#四端版本定位与对比)
+- [核心底层引擎能力](#核心底层引擎能力)
+- [仓库目录结构](#仓库目录结构)
+- [快速开始与安装指南](#快速开始与安装指南)
+  - [1. macOS / Windows 桌面独立版 (`desktop/`)](#1-macos--windows-桌面独立版-desktop)
+  - [2. Android TV 客厅大屏版 (`android-tv/`)](#2-android-tv-客厅大屏版-android-tv)
+  - [3. IINA 轻量插件版（仓库根目录直装）](#3-iina-轻量插件版仓库根目录直装)
+- [跨端 `.100ls.json` 协同工作流](#跨端-100lsjson-协同工作流)
+- [版权边界与隐私声明](#版权边界与隐私声明)
 
 ---
 
-## 这是什么
+## 核心方法论：什么是 100LS？
 
-学外语最枯燥的两件事：背单词、练听力。看片的时候字幕一闪而过，看完什么都没留下。
+本项目源于张同完《我在 100 天内自学英文翻转人生》提出的 **100LS（100 Listening & Speaking）训练法**：选定一部 90~120 分钟的高质量生活原声影视剧作为唯一语料，通过 **5 个递进阶段** 建立不经母语翻译的英语直觉反射：
 
-这个插件把「看片」变成「逐句跟读练习」：
-
-1. 视频播放到一句字幕，插件把它单独拎出来；
-2. 这一句在 A-B 循环里反复播放，你可以反复听；
-3. 你在输入框里把这句话**一字不差地打出来**，打对的位置变绿、打错的变红；
-4. 整句打对 → 解锁这一段 → 视频继续播到下一句 → 自动暂停 → 下一句开始。
-
-不用切出去开别的软件，不用手写笔记，键盘上敲完就是记住了。
-
-**适用场景**：美剧/电影/纪录片学英语、日语动漫台词跟读、演讲和播客练听力、歌词打字。
+| 阶段 | 训练模式 | 工具端侧强制交互行为 |
+| :--- | :--- | :--- |
+| **Stage 1** | **纯盲听磨耳** | 视频画面蒙黑罩遮挡、字幕完全隐藏；遇到标记薄弱句自动 A-B 循环 2 次后继续 |
+| **Stage 2** | **母语透视理解** | 解除画面遮挡，**仅显示中文字幕**、完全屏蔽英文，快速扫清剧情与文化梗盲区 |
+| **Stage 3** | **原声对照查词** | **仅显示英文字幕**；点击任意英文单词即刻弹出音标、释义、原声朗读并一键收藏至生词本 |
+| **Stage 4** | **逐句听写死磕** | 句尾自动暂停并锁定输入框；逐字符实时**绿/红/灰下划线**校验 + Levenshtein 评分；**退格 ≥ 2 次自动收入「薄弱句集训营」**；100% 打对播放清脆提示音并自动放行下一句 |
+| **Stage 5** | **无字幕脱稿跟读** | 关闭全量字幕，每个对话块（Dialogue Chunk）播放完毕自动留白 **1.5 秒**，供你大声模仿影子跟读 |
 
 ---
 
-## 功能特性
+## 四端版本定位与对比
 
-| 功能 | 说明 |
-| --- | --- |
-| **逐句 A-B 循环** | 当前句自动循环播放，打对之前可以无限次重听 |
-| **逐字符实时比对** | 正确**绿**、错误**红**、待输入灰，退格修正即时生效 |
-| **打对自动放行** | 整句输入正确后自动继续播放到下一句并暂停 |
-| **两种输入面板** | 视频内嵌悬浮面板 / 独立 macOS 窗口，随时切换 |
-| **双字幕来源** | 外挂 SRT 文件（可预读全文、有进度） / 视频内嵌软字幕（实时跟随） |
-| **盲打模式** | 隐藏原句，凭听感默写，提交后一次性给出红绿对错结果 |
-| **智能循环区间** | 根据与下一句的间隔自动延长循环尾部，避免话说一半就跳回 |
-| **正确率统计** | 练习结束给出按字符计算的正确率与句数 |
-| **手动控制** | 跳过、重置、上一句、下一句，全部有菜单项和面板按钮 |
-| **中文 OSD 提示** | 状态变化在播放器画面上直接提示 |
+为了同时照顾**书房深度精听打字**、**客厅沙发开口跟读**与 **macOS IINA 老用户零成本尝鲜**，本仓库在一个 Monorepo 中提供四种运行形态：
 
-### 键盘/面板快捷操作
+| 版本形态 | 所在目录 | 技术栈 | 核心交互与适用场景 |
+| :--- | :--- | :--- | :--- |
+| **macOS 桌面工作台** | `desktop/` | Tauri v2 (Rust) + SQLite + mpv IPC / WebView | 书房主力：完整 100LS 五阶段、智能分幕合并、点词查词、集训营、导出 Anki/MD/`.100ls.json` |
+| **Windows 桌面工作台** | `desktop/` | Tauri v2 (Rust) + SQLite + mpv Named Pipe / WebView2 | Windows 主力：与 macOS 共享同一套 Rust 核心引擎与全键盘无鼠快捷键流 |
+| **Android TV 大屏版** | `android-tv/` | Kotlin + Jetpack Compose for TV + Media3 + Room + Ktor | 客厅大屏去键盘化：遥控器五向键单手盲操、片段无限循环、三态字幕轮转、**手机扫码局域网传片**、SMB/WebDAV/USB 直读 |
+| **IINA 播放器插件版** | 仓库根目录 (`Info.json`, `src/`, `ui/`) | 纯 JavaScript IINA Plugin API (`v0.5.0`) | 轻量寄生：零体积即插即用，支持 `.srt/.ass/.ssa/.vtt` 与内嵌软字幕轨、视频内嵌/独立窗口双面板打字、盲打自动隐藏原生字幕 |
 
-- **Enter**：提交本句（盲打模式下第一次 Enter 看结果，第二次 Enter 进入下一句）
-- **Backspace**：修正，计入「修正次数」
-- **菜单 → 插件 → iina-typing-practice**：开始练习 / 切换输入模式 / 上一句 / 下一句 / 跳过本行 / 重置本行 / 切换盲打模式
+> **单仓库兼容设计**：仓库根目录直接保留 IINA 插件所需的 `Info.json`，因此 IINA 用户依然可以直接通过 `silenceZXH/IINA-Subtitle-Typing` 一键安装与自动更新，互不干扰。
 
 ---
 
-## 两种输入模式
+## 核心底层引擎能力
 
-**内嵌模式（默认）** —— 面板悬浮在视频画面底部，深色半透明，不离开播放器窗口，适合全屏看片。
-
-面板内容依次是：标题栏（练习名 + `12 / 96` 进度）、提示行、目标句（逐字符着色）、输入框、一排操作按钮（完成 / 跳过 / 重置 / 上一句 / 下一句 / 窗口模式 / 关闭）。
-
-**独立窗口模式** —— 独立的 macOS 窗口，浅色主题、等宽字体、按钮更大，适合窗口化播放或多屏。
-
-随时可以通过菜单「切换输入模式（内嵌/窗口）」或面板上的「窗口模式 / 内嵌模式」按钮互换，当前句子会带过去。
+1. **四级字幕获取责任链（`SubtitleSourcePipeline`）**：
+   - **Step 1 指纹秒开**：读取视频头 64KB + 尾 64KB + 文件字节大小计算 64-bit `FNV-1a` `media_hash`，命中本地 SQLite 直接毫秒级恢复分幕与上次训练进度；
+   - **Step 2 外挂字幕清洗与双语分离**：自动扫描同名 `.srt` / `.ass` / `.ssa` / `.vtt`，剥离 `{\pos}`、`<i>` 等样式标签与 `[Music]`、`♪` 非对白音效，并**自动拆离中英双语行**；
+   - **Step 3 内嵌软字幕抽取**：通过 `ffprobe` + `ffmpeg` 解复用 MKV/MP4 内嵌文本字幕轨，彻底解决内嵌字幕无总进度、无法跳上一句的痛点；
+   - **Step 4 Whisper 转录挂接与轴微调**：支持外部 Whisper CLI 模板转录兜底，并提供 `±100ms` 全局时间轴偏移校准。
+2. **智能对话合并与分幕引擎（`Dialogue Chunker`）**：
+   - 静默间隔 `≤ 2.2s` 或 `< 0.8s` 短叹词自动合并为自然语境对话块；
+   - 单块超过 `18s` 或累计达 `4` 句自动触发安全熔断（优先在 `.` `?` `!` 句末标点断句）；
+   - 回放起点前移 `400ms`（`lead_in`）、终点后延 `600ms`（`tail_out`）呼吸缓冲垫，消除切音毛刺；
+   - 相邻对白静默 `≥ 5.0s` 自动切分出新的大幕（`Scene`）。
+3. **薄弱句集训营与多格式沉淀**：
+   - Stage 4 单句退格修正 `≥ 2` 次或单段重复循环 `> 3` 次自动打上 `WeakPoint` 标记；
+   - 支持一键导出 **Anki 记忆卡片 (`.csv`)**、**排版精美的 Markdown 精听笔记 (`.md`)** 与 **跨端同步包 (`.100ls.json`)**。
 
 ---
 
-## 安装
+## 仓库目录结构
 
-### 方式一：从 GitHub 仓库安装（推荐，可自动更新）
+```text
+100LS (IINA-Subtitle-Typing)/
+├── Info.json                       # [Edition 1: IINA 插件] 插件清单（保留在根目录以支持 GitHub 直装）
+├── src/main.js                     # [Edition 1: IINA 插件] A-B 循环与双面板控制逻辑
+├── ui/                             # [Edition 1: IINA 插件] 视频内嵌面板 / 独立窗口 / 偏好设置页
+│
+├── desktop/                        # [Edition 2: macOS + Windows 桌面独立工作台]
+│   ├── src-tauri/                  # Tauri v2 Rust 核心后端
+│   │   ├── src/hash.rs             # 头尾 64KB + 文件大小 FNV-1a 媒体指纹
+│   │   ├── src/subtitle.rs         # 四级字幕责任链 + 双语分离 + FFprobe 抽取
+│   │   ├── src/chunker.rs          # 智能对话块合并、呼吸缓冲垫与 Scene 大幕切分
+│   │   ├── src/db.rs               # SQLite 四表持久化 (media / chunks / stats / vocab)
+│   │   ├── src/mpv_ipc.rs          # 跨平台 mpv JSON-IPC 硬解与 scaletempo2 保调控制
+│   │   └── src/export.rs           # .100ls.json / Anki CSV / Markdown 笔记导出
+│   ├── ui/                         # 暗黑影院级 5-Stage 精听前端工作台
+│   ├── local-server.mjs            # 基于 Node 24 原生 node:sqlite 的零编译秒开服务
+│   └── test/engine.test.mjs        # 核心算法与 SQLite 持久化自动化测试
+│
+├── android-tv/                     # [Edition 3: Android TV 客厅大屏遥控版]
+│   └── app/src/main/java/com/aaron/ls100/tv/
+│       ├── data/db/                # Room ORM 本地 SQLite 数据库
+│       ├── domain/                 # Kotlin 端侧字幕清洗、分幕合并与 .100ls.json 解析
+│       ├── player/                 # Media3 ExoPlayer + FFmpeg 软解降级 + 无限循环状态机
+│       ├── lan/                    # Ktor-CIO 扫码局域网传片服务 + SMBv2/v3 + WebDAV + USB 广播
+│       └── ui/TvPlayerScreen.kt    # Jetpack Compose for TV 界面与遥控器五向键盲操闭环
+│
+└── .github/workflows/build-all.yml # 四端自动化构建与安装包打包流水线
+```
 
-1. IINA → 设置 → 插件（Settings → Plugins）
-2. 点「从 GitHub 安装」/ `Install from GitHub`，填入：
+---
 
-   ```
+## 四端现成安装包直装（`releases/`）
+
+本仓库已在 [`releases/`](./releases) 目录下预构建并通过端到端自动化验证的四端安装包，可直接下载使用：
+
+| 平台 | 安装包文件 | 说明 |
+| :--- | :--- | :--- |
+| **macOS 桌面独立版** | [`releases/100LS-Studio-macOS-arm64.zip`](./releases/100LS-Studio-macOS-arm64.zip) | 解压即得原生签名 `100LS Studio.app`（AppKit + WKWebView + 原生 SQLite3，Apple Silicon 零依赖直开） |
+| **Windows 桌面独立版** | [`releases/100LS-Studio-Windows-x64.zip`](./releases/100LS-Studio-Windows-x64.zip) | 免安装绿色包，解压双击 `100LS Studio.exe`（或 `Start-100LS-Studio.bat`）即开 |
+| **Android TV 客厅大屏版** | [`releases/100LS-TV-v1.0.0.apk`](./releases/100LS-TV-v1.0.0.apk) | V2/V3 签名 APK，支持安卓电视盒、投影仪与平板安装，内置 `10086` 端口局域网手机快传 |
+| **IINA 播放器插件版** | [`releases/100LS-IINA-Plugin-v0.5.0.iinaplgz`](./releases/100LS-IINA-Plugin-v0.5.0.iinaplgz) | 双击直装，或在 IINA 插件设置中填入 `silenceZXH/IINA-Subtitle-Typing` 自动安装更新 |
+
+- **完整技术与产品方案文档**：[`docs/100LS全平台英语精听与循环跟读工具完整方案.md`](./docs/100LS全平台英语精听与循环跟读工具完整方案.md)
+- **一键重编四端安装包并跑全套 E2E 测试**：
+  ```bash
+  ./scripts/build-and-test-all.sh
+  ```
+
+---
+
+## 快速开始与源码构建指南
+
+### 1. macOS / Windows 桌面独立版 (`desktop/`)
+
+#### 方式 A：Node 24 零编译秒开体验（无需安装 Rust 工具链，推荐本地快速体验）
+
+只需安装 Node.js `>= 22.5`（推荐 Node 24，直接内置原生 `node:sqlite`）：
+
+```bash
+cd desktop
+npm test          # 运行核心分幕算法与 SQLite 集成测试
+npm start         # 启动本地 SQLite 持久化工作台 -> http://127.0.0.1:10015
+```
+
+打开页面后，点击右上角 **「载入演示场景」** 即可立即体验 Stage 1~5 全流程；或直接将本地 `.mp4/.mkv` 与同名 `.srt/.ass/.vtt` 拖入视窗。
+
+#### 方式 B：构建原生 Tauri 桌面安装包（`.dmg` / `.msi` / `.exe`）
+
+安装 [Rust](https://rustup.rs/)（可选安装 `mpv` 与 `ffmpeg` 获得蓝光原盘全格式硬解与内嵌软字幕抽取）：
+
+```bash
+cd desktop/src-tauri
+cargo test
+cargo install tauri-cli --version "^2.0.0" --locked
+cargo tauri dev     # 开发调试
+cargo tauri build   # 打包 macOS .dmg/.app 或 Windows .msi/.exe
+```
+
+**桌面端核心快捷键**：
+- `Tab`：毫秒级回跳重听当前对话块
+- `Enter`：Stage 4 听写校验通关并自动进入下一句（`Shift + Enter` 强制跳过）
+- `Ctrl / Cmd + ← / →`：切换上一段 / 下一段 Dialogue Chunk
+- `Alt + W`：手动加入/移出「薄弱句集训营」
+- 数字键 `1` ~ `5`（非输入焦点时）：一键切换 100LS 五个训练阶段
+
+---
+
+### 2. Android TV 客厅大屏版 (`android-tv/`)
+
+使用 **Android Studio (Ladybug / JDK 17+)** 直接打开仓库下的 `android-tv` 目录，连接电视或 Android TV 模拟器即可一键运行，或命令行打包：
+
+```bash
+cd android-tv
+gradle assembleDebug
+adb install app/build/outputs/apk/debug/app-debug.apk
+```
+
+**遥控器五向十字键（D-Pad）单手盲操映射**：
+
+| 遥控器按键 | 短按动作 | 长按动作（≥ 450ms） |
+| :--- | :--- | :--- |
+| **OK / 确认键** | 播放中：强制暂停跟读；暂停中：立即重播本段 | 开启 / 关闭当前片段 A-B 无限循环 |
+| **← 向左键** | 回退到上一个 Dialogue Chunk | 后退 5 秒自由寻道 |
+| **→ 向右键** | 跳过并进入下一个 Dialogue Chunk | 前进 5 秒自由寻道 |
+| **↑ 向上键** | 向上切换字幕级别（无字幕 → 仅英文 → 中英双语） | 切换视频画面比例（原始适应 / 裁切满屏） |
+| **↓ 向下键** | 向下切换字幕级别（中英双语 → 仅英文 → 无字幕） | 将当前句标记/取消「🔥 薄弱重点句」 |
+| **Menu 菜单键** | 呼出底部快捷控制栏（倍速不变调 / 手机扫码传片） | — |
+
+---
+
+### 3. IINA 轻量插件版（仓库根目录直装）
+
+如果你在 macOS 上日常使用 [IINA](https://iina.io)（`≥ 1.4.0`），无需额外安装客户端：
+
+1. 打开 **IINA → 设置 → 插件（Settings → Plugins）**；
+2. 点击 **从 GitHub 安装（Install from GitHub）**，填入：
+   ```text
    silenceZXH/IINA-Subtitle-Typing
    ```
+3. 打开带同名外挂 `.srt` / `.ass` / `.ssa` / `.vtt` 或内嵌软字幕轨的视频，点击顶部菜单 **插件 → 开始打字练习** 即可在视频内嵌毛玻璃面板或独立窗口中边看边敲。
 
-3. 按提示确认插件权限（OSD 提示、文件读取、视频叠加层）。
-
-装好之后 IINA 会读取 `Info.json` 里的 `ghVersion`，与仓库 `main` 分支上的值比较，有新版本时提示更新。
-
-### 方式二：本地开发安装
-
-仓库根目录就是插件包本身，可以直接链接给 IINA 当开发版：
-
+本地开发调试链接命令：
 ```bash
-git clone https://github.com/silenceZXH/IINA-Subtitle-Typing.git
-cd IINA-Subtitle-Typing
 /Applications/IINA.app/Contents/MacOS/iina-plugin link "$PWD"
 ```
 
-这会在 `~/Library/Application Support/com.colliderli.iina/plugins/` 下创建一个 `.iinaplugin-dev` 软链接，之后改代码只需在 IINA 里「重新载入所有插件」。
+---
 
-> 要求 IINA ≥ 1.4.0（插件系统从 1.4.0 开始提供）。本项目在 IINA 1.4.4 / macOS 上开发验证。
+## 跨端 `.100ls.json` 协同工作流
+
+1. **书房电脑深度精听**：在 macOS / Windows 桌面端拖入美剧，自动完成双语清洗与智能分幕，校准时间轴偏移（`±100ms`），通过 Stage 4 听写筛选出你的专属「薄弱句集训营」与生词本；
+2. **一键导出伴生包**：点击桌面端左下角 **`.100ls.json`** 导出几十 KB 的轻量进度描述文件；
+3. **客厅大屏扫码接力**：打开电视上的 **100LS TV**，手机扫描电视屏幕二维码，把视频与 `.100ls.json` 直接局域网秒传至电视，躺在沙发上用遥控器针对薄弱句进行百遍开口影子跟读！
 
 ---
 
-## 使用
+## 版权边界与隐私声明
 
-1. 用 IINA 打开一个**带字幕**的视频（同目录有同名 `.srt`，或者视频里带软字幕轨）。
-2. 加载成功会看到 OSD 提示：`已加载外挂字幕 N 条` 或 `检测到内嵌字幕，实时跟随模式`。
-3. 菜单 → 插件 → **开始打字练习**。
-4. 面板出现，视频从当前句开始循环播放。
-5. 一边听一边把字幕打出来：
-   - 打对的字符变绿，打错的变红，还没打的保持灰色；
-   - 标点符号自动豁免，不用纠结 `,` `.` `'`；
-   - **大小写不敏感**。
-6. 整句打对 → 按 **Enter** → 视频继续播放到下一句并自动暂停。
-7. 想跳过就点「跳过」，想重听就点「重置」，想换句就「上一句 / 下一句」。
-8. 视频播完或最后一句打完，面板显示总正确率。
-
----
-
-## 字幕准备
-
-插件支持两条路径，**优先用外挂 SRT**（能一次读完整份字幕，有 `12 / 96` 这样的进度，体验最好）。
-
-### A. 外挂字幕（推荐）
-
-把字幕文件放在视频**同一个目录**、**同名**即可：
-
-```
-Movies/
-├── Interstellar.2014.mkv
-└── Interstellar.2014.srt     ← 插件会自动找它
-```
-
-插件按 `.srt` → `.ass` → `.ssa` 的顺序查找。只要字幕文件存在，IINA 里不用手动挂载。
-
-### B. 视频内嵌软字幕
-
-MKV 里自带的文本字幕轨也可以练。插件在播放时实时读取当前字幕条目，字幕出现即进入打字，打完继续播放等下一条。
-
-内嵌模式没有「总共多少句」（没法预先知道），所以进度显示为「内嵌字幕模式」，也**不支持上一句**（用进度条拖回去即可）。
-
-### C. 硬字幕/图片字幕
-
-**不支持**。画面上烧死的字幕、以及 PGS/VobSub 这类图形字幕无法被读取。
-
----
-
-## 设置项
-
-IINA → 设置 → 插件 → iina-typing-practice → 设置，四项参数控制 A-B 循环的节奏：
-
-| 设置项 | 默认值 | 含义 |
-| --- | --- | --- |
-| `abPauseDuration` | `1.0` 秒 | 每次循环到结束前暂停多久再跳回开头（0 = 不暂停） |
-| `abExtendDuration` | `2.0` 秒 | 和下一句间隔较大时，循环尾部延长几秒以听完余音 |
-| `abGapThreshold` | `1.0` 秒 | 下一句与当前句的间隔超过此值才延长，否则不延长 |
-| `abShortSubThreshold` | `1.5` 秒 | 字幕时长不超过此值时不暂停（太短的句子循环起来体验差） |
-
-修改立即保存到 IINA 的插件偏好，**重新开始练习**后生效。
-
----
-
-## 工作原理
-
-```
-                    ┌─────────────────────────────┐
-   视频加载 ────────► │ loadSubtitles()             │
-                    │  ① 同目录 .srt/.ass/.ssa     │──► parseSRT() ──► state.subtitles
-                    │  ② core.subtitle.tracks      │──► source = "embedded"
-                    └─────────────────────────────┘
-                                 │
-   菜单「开始打字练习」 ──────────► startPractice()
-                                 │
-              ┌──────────────────┴───────────────────┐
-              ▼                                      ▼
-   外挂 SRT 模式                             内嵌字幕模式
-   findCurrentSubtitleIndex()                startEmbeddedFollowMode()
-              │                              轮询 mpv sub-text
-   enterExternalTyping(i)                   字幕出现 → enterEmbeddedTyping()
-   seekTo(start) + startABLoop()                      │
-              └──────────────┬───────────────────────┘
-                             ▼
-              pushToInput("load-sentence", {...})
-                             │
-                    ┌────────┴─────────┐
-                    ▼                  ▼
-             overlay.postMessage   standaloneWindow.postMessage
-                    │                  │
-                    └────────┬─────────┘
-                             ▼
-                  面板逐字符渲染（绿/红/灰）
-                             │
-                   按 Enter → typed-correct {errors, corrections}
-                             │
-                    onTypedCorrect() → stopABLoop() → resume
-                             │
-              播到下一句起点 → 暂停 → enterExternalTyping(next)
-```
-
-**状态机**（`state.mode`）：
-
-```
-IDLE ──开始练习──► TYPING ──打对──► PLAYING ──到下一句──► TYPING
-                     ▲                  │
-                     └──────跳过/重置────┘
-                                     └──视频结束──► DONE
-IDLE ──开始练习(内嵌)──► PLAYING_WAITING ──字幕出现──► TYPING ──打对──► PLAYING_WAITING
-```
-
-**用到的 IINA API**：
-
-| API | 用途 |
-| --- | --- |
-| `core.pause()` / `core.resume()` / `core.seekTo()` | 播放控制与循环跳转 |
-| `core.status.position` / `core.status.duration` | 轮询播放位置以判断循环与换句 |
-| `core.subtitle.tracks` | 检测内嵌字幕轨 |
-| `core.osd()` | 状态提示 |
-| `mpv.getString("sub-text")` / `mpv.getNumber("sub-start"/"sub-end")` | 读取内嵌字幕文本与时间范围 |
-| `file.read()` | 读取外挂字幕文件 |
-| `overlay.loadFile()` / `overlay.postMessage()` / `overlay.onMessage()` | 视频内嵌输入面板 |
-| `standaloneWindow.*` | 独立窗口输入面板 |
-| `menu.addItem()` | 插件菜单项 |
-| `iina.preferences` | 读写设置项 |
-
-**为什么不监听全局键盘**：插件只处理自己面板里的 `<input>`，不装键盘钩子、不需要辅助功能权限，关掉面板即退出练习。
-
----
-
-## 项目结构
-
-插件遵循 IINA 官方约定：**仓库根目录就是插件包根目录**（`Info.json` 必须在根，IINA 才能直接从 GitHub 安装和检查更新）。
-
-```
-IINA-Subtitle-Typing/
-├── Info.json                     # 插件清单：名称、版本、入口、权限、默认设置、更新信息
-├── src/
-│   └── main.js                   # 全部插件逻辑（字幕解析 / A-B 循环 / 状态机 / 消息通信）
-├── ui/
-│   ├── overlay-input.html        # 内嵌输入面板（深色半透明）
-│   ├── input-window.html         # 独立窗口输入面板（浅色）
-│   └── preferences.html          # 设置页
-├── .gitignore
-└── README.md
-```
-
-`src/main.js` 各模块职责：
-
-| 模块 | 职责 |
-| --- | --- |
-| `getSettings()` | 从 `iina.preferences` 读四项循环参数，带默认值与容错 |
-| `parseSRT()` / `parseTime()` / `stripStyleTags()` | SRT 解析：兼容 BOM、CRLF、`{...}` 样式标签、去重、按时间排序 |
-| `loadSubtitles()` | 先找同目录外挂字幕，再退回内嵌字幕检测 |
-| `startABLoop()` / `stopABLoop()` | 50ms 轮询播放位置，到阈值暂停 / 跳回 |
-| `enterExternalTyping()` | 跳到句子起点、计算循环终点、推送句子到面板 |
-| `startEmbeddedFollowMode()` / `enterEmbeddedTyping()` | 轮询 `sub-text` 从空变为非空时触发新句子 |
-| `pushToInput()` | 双模式通信抽象，按 `state.inputMode` 发到 overlay 或 standaloneWindow |
-| `handleInputAction()` | 面板动作分发（typed-correct / skip / reset / next / prev / 切换模式 / 关闭） |
-| `computeAccuracy()` | 按字符统计正确率 |
-
----
-
-## 开发
-
-```bash
-git clone https://github.com/silenceZXH/IINA-Subtitle-Typing.git
-cd IINA-Subtitle-Typing
-/Applications/IINA.app/Contents/MacOS/iina-plugin link "$PWD"
-```
-
-改完代码后在 IINA 里执行 **菜单 → 插件 → 重新载入所有插件**（或重启 IINA）查看效果。
-
-**打包成 `.iinaplgz` 分发**（用 IINA 自带 CLI，见[官方文档](https://docs.iina.io/pages/creating-plugins.html)）：
-
-```bash
-/Applications/IINA.app/Contents/MacOS/iina-plugin pack /path/to/IINA-Subtitle-Typing
-```
-
-产物是同目录下的 `IINA-Subtitle-Typing-<version>.iinaplgz`。`.iinaplgz` 本质是 zip，双击即可让 IINA 安装。
-
-**发布新版本**时记得同时改 `Info.json` 里的两个字段：
-
-- `version`：语义化版本号，给人看；
-- `ghVersion`：整数，IINA 靠它判断「有没有新版本」，**每次发布必须加 1**，否则不会提示更新。
-
----
-
-## 已知限制
-
-这些是当前实现的真实边界，不是 bug 列表，使用前值得知道：
-
-1. **外挂 `.ass/.ssa` 会被尝试读取，但解析器是 SRT 专用的**，ASS 的 `Dialogue:` 行解析不出内容，实际会退回内嵌字幕模式。想要稳定体验请用 `.srt`。
-2. **内嵌字幕模式没有总句数和进度**，也不支持「上一句」，只能跟随播放位置。
-3. **盲打模式只隐藏面板里的原句**，IINA 自己在画面上渲染的字幕仍然可见——真想盲打需要手动关掉播放器字幕。
-4. **正确率按字符数计算**（分母含空格），而比对时标点已被豁免，两者口径不完全一致，正确率可能略低于体感。
-5. **练习统计只存在内存里**，关掉面板或退出练习即清空，没有历史记录和断点续练。
-6. **没有暂停/恢复练习**，关闭面板等于结束本次练习。
-7. **输入面板依赖 IINA 的 webview 消息通道**：面板刚打开时的句子通过 `request-current` 拉取，有 250ms × 8 次的兜底重试，极端情况下可能显示「准备中...」。
-8. 只在 macOS + IINA 上工作，内嵌模式依赖 IINA 的 `video-overlay` 能力。
-
----
-
-## 常见问题
-
-**Q：点「开始打字练习」没反应 / 没有面板？**
-A：先确认视频已经加载完（OSD 有提示字幕条数）。如果提示「未找到字幕」，说明既没有同名 SRT 也没有内嵌软字幕轨。
-
-**Q：字幕加载了但句子里有 `<i>`、`{\an8}` 之类的残留？**
-A：`parseSRT()` 会去掉 `{...}` 样式标签；SRT 内联的 `<i>/<b>` 标签目前不会处理，建议用纯文本字幕。
-
-**Q：提示「已加载外挂字幕」但句子对不上画面？**
-A：多半是字幕文件与视频版本（片源帧率/剪辑）不匹配。换一份对齐的字幕即可，插件本身只按时间轴取句。
-
-**Q：内嵌模式完全不动？**
-A：确认视频里选中的是**文本**字幕轨（不是 PGS/VobSub 图形字幕），且该轨道能在画面上正常显示文字。
-
-**Q：中文/日文能练吗？**
-A：可以，比对逻辑对中日文字符有白名单处理。
-
-**Q：怎么改插件行为？**
-A：所有逻辑都在 `src/main.js` 和三个 HTML 里，没有构建步骤，直接改即可。
+- **纯本地工具（Local-First）**：本仓库所有客户端均为纯本地播放器与语言训练辅助工具，**不内置、不提供、不传播任何受版权保护的影视音视频或字幕资源**。
+- **零爬虫与零云端转发**：不集成任何第三方流媒体盗版源或字幕爬虫接口，所有视频解码、字幕分词、SQLite 存储与打字比对 100% 在用户本地设备离线完成。

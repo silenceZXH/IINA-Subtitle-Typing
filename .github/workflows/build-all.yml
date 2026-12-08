@@ -1,0 +1,62 @@
+name: Build 100LS All Platforms
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+jobs:
+  pack-iina-plugin:
+    name: Package IINA Plugin (.iinaplgz)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Pack IINA Plugin Archive
+        run: |
+          zip -r IINA-Subtitle-Typing.iinaplgz Info.json src/ ui/ README.md
+      - uses: actions/upload-artifact@v4
+        with:
+          name: 100LS-IINA-Plugin
+          path: IINA-Subtitle-Typing.iinaplgz
+
+  build-desktop:
+    name: Build 100LS Desktop (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Run Core Engine & SQLite Tests
+        working-directory: desktop
+        run: node --test test/engine.test.mjs
+      - name: Run Rust Unit Tests
+        working-directory: desktop/src-tauri
+        run: cargo test
+      - uses: tauri-apps/tauri-action@v0
+        with:
+          projectPath: desktop/src-tauri
+
+  build-android-tv:
+    name: Build 100LS Android TV APK
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Assemble Android TV Debug APK
+        working-directory: android-tv
+        run: gradle assembleDebug
+      - uses: actions/upload-artifact@v4
+        with:
+          name: 100LS-AndroidTV-APK
+          path: android-tv/app/build/outputs/apk/debug/*.apk

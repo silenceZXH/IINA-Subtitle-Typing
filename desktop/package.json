@@ -1,0 +1,12 @@
+{
+  "name": "100ls-desktop",
+  "version": "1.0.0",
+  "description": "100LS Cross-Platform Intensive Listening & Shadowing Studio (macOS / Windows)",
+  "type": "module",
+  "scripts": {
+    "start": "node local-server.mjs",
+    "test": "node --test test/engine.test.mjs",
+    "tauri:dev": "tauri dev",
+    "tauri:build": "tauri build"
+  }
+}
