@@ -69,6 +69,7 @@ Language fluency isn't about memorizing rules; it's muscle memory and reflex!
 // ============ Tauri / macOS Native / Local Node SQLite / Browser 自动桥接层 ============
 const tauriInvoke = window.__TAURI_INTERNALS__?.invoke || window.__TAURI__?.core?.invoke;
 const isMacNative = !!window.__LS100_MAC__;
+const isMacPlatform = isMacNative || /Mac|iPhone|iPad/i.test(navigator.platform || navigator.userAgent);
 
 function showToast(message, type = "info", durationMs = 3600) {
   const box = document.getElementById("toast-container");
@@ -964,22 +965,86 @@ els.flagHardBtn.onclick = async () => {
   });
 };
 
-// 全局键盘流快捷键
+// ============ 分平台快捷键初始化与提示文案 ============
+function applyPlatformShortcutHints() {
+  if (isMacPlatform) {
+    els.prevBtn.title = "上一对话块 (⌃ Control + ←)";
+    els.nextBtn.title = "下一对话块 (⌃ Control + →)";
+    els.playBtn.title = "播放/暂停 (⌥ Option + Space)";
+    els.flagHardBtn.title = "加入/移出薄弱句集训营 (⌃ Control + W)";
+    els.openMediaBtn.title = "载入本地视频或字幕 (⌘ + O)";
+    els.typingHint.innerHTML =
+      'macOS 快捷键：<kbd>Tab</kbd> 重听 · <kbd>Enter</kbd> 通关 · <kbd>Shift+Enter</kbd> 跳过 · <kbd>⌃+←/→</kbd> 切句 · <kbd>⌃+W</kbd> 标记薄弱 · <kbd>⌘+1~5</kbd> 切阶段';
+  } else {
+    els.prevBtn.title = "上一对话块 (Ctrl + ←)";
+    els.nextBtn.title = "下一对话块 (Ctrl + →)";
+    els.playBtn.title = "播放/暂停 (Ctrl + Space)";
+    els.flagHardBtn.title = "加入/移出薄弱句集训营 (Alt + W)";
+    els.openMediaBtn.title = "载入本地视频或字幕 (Ctrl + O)";
+    els.typingHint.innerHTML =
+      'Windows 快捷键：<kbd>Tab</kbd> 重听 · <kbd>Enter</kbd> 通关 · <kbd>Shift+Enter</kbd> 跳过 · <kbd>Ctrl+←/→</kbd> 切句 · <kbd>Alt+W</kbd> 标记薄弱 · <kbd>Alt+1~5</kbd> 切阶段';
+  }
+}
+applyPlatformShortcutHints();
+
+// 全局键盘流快捷键（严格区分 macOS 与 Windows，避免 macOS 下 Cmd+←/→ 抢占光标移动或 Option+W 输出 ∑）
 window.addEventListener("keydown", (e) => {
   const inInput = document.activeElement === els.typingInput || document.activeElement === els.popDefInput;
-  if ((e.metaKey || e.ctrlKey) && e.key === "ArrowLeft") {
+  const primaryMod = isMacPlatform ? e.metaKey : e.ctrlKey;
+
+  // 打开文件：macOS (Cmd+O) / Windows (Ctrl+O)
+  if (primaryMod && !e.altKey && e.code === "KeyO") {
+    e.preventDefault();
+    els.openMediaBtn.click();
+    return;
+  }
+
+  // 播放/暂停：macOS (Option+Space) / Windows (Ctrl+Space)，非输入焦点时直接 Space
+  if ((isMacPlatform ? e.altKey && e.code === "Space" : e.ctrlKey && e.code === "Space") || (!inInput && e.code === "Space")) {
+    e.preventDefault();
+    els.playBtn.click();
+    return;
+  }
+
+  // 上/下一对话块：macOS (Control + ←/→ 或 Cmd + [/]) | Windows (Ctrl + ←/→)
+  const isPrev = isMacPlatform
+    ? (e.ctrlKey && !e.metaKey && e.key === "ArrowLeft") || (e.metaKey && e.code === "BracketLeft")
+    : (e.ctrlKey && !e.metaKey && e.key === "ArrowLeft");
+  const isNext = isMacPlatform
+    ? (e.ctrlKey && !e.metaKey && e.key === "ArrowRight") || (e.metaKey && e.code === "BracketRight")
+    : (e.ctrlKey && !e.metaKey && e.key === "ArrowRight");
+
+  if (isPrev) {
     e.preventDefault();
     activateChunk(state.activeIdx - 1, true);
-  } else if ((e.metaKey || e.ctrlKey) && e.key === "ArrowRight") {
+    return;
+  }
+  if (isNext) {
     e.preventDefault();
     activateChunk(state.activeIdx + 1, true);
-  } else if (e.altKey && e.key.toLowerCase() === "w") {
+    return;
+  }
+
+  // 标记薄弱句：macOS (Control + W) | Windows (Alt + W)
+  const isFlagWeak = isMacPlatform
+    ? (e.ctrlKey && !e.metaKey && !e.altKey && e.code === "KeyW")
+    : (e.altKey && !e.ctrlKey && !e.metaKey && e.code === "KeyW");
+  if (isFlagWeak) {
     e.preventDefault();
     els.flagHardBtn.click();
-  } else if (!inInput && /^[1-5]$/.test(e.key)) {
+    return;
+  }
+
+  // 切换五阶段：macOS (Cmd+1~5) / Windows (Alt+1~5) / 非输入焦点时直接 1~5
+  const stageMod = isMacPlatform ? (e.metaKey && !e.ctrlKey) : (e.altKey && !e.ctrlKey);
+  if ((stageMod || !inInput) && /^[1-5]$/.test(e.key)) {
+    e.preventDefault();
     const btn = document.querySelector(`.stage-pill[data-stage="${e.key}"]`);
     if (btn) btn.click();
-  } else if (!inInput && e.key === "Tab") {
+    return;
+  }
+
+  if (!inInput && e.key === "Tab") {
     e.preventDefault();
     playActiveChunkFromStart(true);
   }

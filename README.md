@@ -154,12 +154,17 @@ cargo tauri dev     # 开发调试
 cargo tauri build   # 打包 macOS .dmg/.app 或 Windows .msi/.exe
 ```
 
-**桌面端核心快捷键**：
-- `Tab`：毫秒级回跳重听当前对话块
-- `Enter`：Stage 4 听写校验通关并自动进入下一句（`Shift + Enter` 强制跳过）
-- `Ctrl / Cmd + ← / →`：切换上一段 / 下一段 Dialogue Chunk
-- `Alt + W`：手动加入/移出「薄弱句集训营」
-- 数字键 `1` ~ `5`（非输入焦点时）：一键切换 100LS 五个训练阶段
+**桌面端核心快捷键（macOS 与 Windows 已各自独立适配，互不冲突）**：
+
+| 功能 | macOS 快捷键 | Windows 快捷键 |
+| :--- | :--- | :--- |
+| 载入本地视频/字幕 | `⌘ + O` | `Ctrl + O` |
+| 毫秒回跳重听当前句 | `Tab` | `Tab` |
+| 播放 / 暂停 | `⌥ + Space`（非输入框直接 `Space`） | `Ctrl + Space`（非输入框直接 `Space`） |
+| Stage 4 通关 / 强制跳过 | `Enter` / `Shift + Enter` | `Enter` / `Shift + Enter` |
+| 上一段 / 下一段对话块 | `⌃ Control + ← / →`（或 `⌘ + [ / ]`） | `Ctrl + ← / →` |
+| 标记/移出薄弱句集训营 | `⌃ Control + W` | `Alt + W` |
+| 一键切换 Stage 1~5 | `⌘ + 1~5`（非输入框直接 `1~5`） | `Alt + 1~5`（非输入框直接 `1~5`） |
 
 ---
 
