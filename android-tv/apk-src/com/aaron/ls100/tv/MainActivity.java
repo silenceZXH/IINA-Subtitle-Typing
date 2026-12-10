@@ -69,6 +69,8 @@ public final class MainActivity extends Activity {
     private int speedIdx = 2; // 1.0x
     private long timelineOffsetMs = 0L;
     private long keyDownAtMs = 0L;
+    private File lastUploadedVideoFile = null;
+    private int loopGeneration = 0;
 
     private final Runnable loopTick = new Runnable() {
         @Override
@@ -84,11 +86,12 @@ public final class MainActivity extends Activity {
                     setLoopState("POST_ROLL");
                 }
                 if (pos >= postEnd && infiniteAbLoop) {
+                    final int gen = loopGeneration;
                     videoView.pause();
                     setLoopState("PAUSED");
                     handler.postDelayed(() -> {
-                        if ("PAUSED".equals(loopState) && infiniteAbLoop) {
-                            seekAndPlayCurrentChunk();
+                        if (gen == loopGeneration && "PAUSED".equals(loopState) && infiniteAbLoop) {
+                            seekAndPlayCurrentChunk(false);
                         }
                     }, 1200L);
                     return;
@@ -128,7 +131,7 @@ public final class MainActivity extends Activity {
             activeMediaPlayer = mp;
             videoPrepared = true;
             applyPlaybackSpeed();
-            seekAndPlayCurrentChunk();
+            seekAndPlayCurrentChunk(false);
         });
 
         // 2. 顶部客厅 HUD 状态条
@@ -258,24 +261,56 @@ public final class MainActivity extends Activity {
                 titleTv.setText("100LS TV · " + pkg.fileName);
                 hintTv.setText("已同步导入 .100ls.json 共 " + chunks.size() + " 个对话块");
                 lanModal.setVisibility(View.GONE);
-                refreshChunkDisplay();
+                seekAndPlayCurrentChunk(false);
             } else if (lower.endsWith(".srt") || lower.endsWith(".ass") || lower.endsWith(".vtt")) {
                 String raw = readUtf8(file);
-                String hash = TvSubtitleEngine.computeMediaHash(file);
+                String hash = lastUploadedVideoFile != null && lastUploadedVideoFile.exists()
+                        ? TvSubtitleEngine.computeMediaHash(lastUploadedVideoFile)
+                        : TvSubtitleEngine.computeMediaHash(file);
+                String title = lastUploadedVideoFile != null ? lastUploadedVideoFile.getName() : file.getName();
                 String ext = lower.substring(lower.lastIndexOf('.') + 1);
                 List<TvSubtitleEngine.DraftChunk> drafts = TvSubtitleEngine.parseSubtitleAndChunk(raw, ext);
-                chunks = db.upsertSession(hash, file.getName(), file.length(), 0.0, drafts);
+                chunks = db.upsertSession(hash, title, file.length(), 0.0, drafts);
                 activeIdx = 0;
-                titleTv.setText("100LS TV · " + file.getName());
-                hintTv.setText("已挂载外挂字幕共 " + chunks.size() + " 个对话块");
+                titleTv.setText("100LS TV · " + title);
+                hintTv.setText("已挂载字幕并绑定视频，共 " + chunks.size() + " 个对话块");
                 lanModal.setVisibility(View.GONE);
-                refreshChunkDisplay();
+                seekAndPlayCurrentChunk(false);
             } else if (lower.endsWith(".mp4") || lower.endsWith(".mkv") || lower.endsWith(".webm") || lower.endsWith(".mov")) {
+                lastUploadedVideoFile = file;
                 videoPrepared = false;
                 videoView.setVideoURI(Uri.fromFile(file));
                 titleTv.setText("100LS TV · " + file.getName());
-                hintTv.setText("已接收局域网视频并开始硬件解码");
+                hintTv.setText("已接收局域网视频，正在匹配同目录字幕...");
                 lanModal.setVisibility(View.GONE);
+
+                // 自动探测同目录同名 .100ls.json 或 .srt/.ass/.vtt
+                String stem = file.getName().contains(".")
+                        ? file.getName().substring(0, file.getName().lastIndexOf('.'))
+                        : file.getName();
+                File parent = file.getParentFile();
+                if (parent != null) {
+                    File pkgFile = new File(parent, stem + ".100ls.json");
+                    if (pkgFile.exists()) {
+                        TvSubtitleEngine.ParsedPackage pkg = TvSubtitleEngine.parse100lsJsonLite(readUtf8(pkgFile));
+                        timelineOffsetMs = Math.round(pkg.timelineOffsetMs);
+                        chunks = db.upsertSession(pkg.mediaHash, pkg.fileName, file.length(), pkg.timelineOffsetMs, pkg.chunks);
+                        activeIdx = 0;
+                        refreshChunkDisplay();
+                        return;
+                    }
+                    for (String ext : new String[]{"srt", "ass", "ssa", "vtt"}) {
+                        File subFile = new File(parent, stem + "." + ext);
+                        if (subFile.exists()) {
+                            String hash = TvSubtitleEngine.computeMediaHash(file);
+                            List<TvSubtitleEngine.DraftChunk> drafts = TvSubtitleEngine.parseSubtitleAndChunk(readUtf8(subFile), ext);
+                            chunks = db.upsertSession(hash, file.getName(), file.length(), 0.0, drafts);
+                            activeIdx = 0;
+                            refreshChunkDisplay();
+                            return;
+                        }
+                    }
+                }
             }
         } catch (Exception e) {
             hintTv.setText("解析上传文件失败: " + e.getMessage());
@@ -341,9 +376,11 @@ public final class MainActivity extends Activity {
             if (isLong) {
                 toggleAbLoop();
             } else if ("PAUSED".equals(loopState)) {
-                seekAndPlayCurrentChunk();
+                seekAndPlayCurrentChunk(true);
                 hintTv.setText("立即重播当前 Dialogue Chunk");
             } else {
+                loopGeneration++;
+                handler.removeCallbacks(loopTick);
                 if (videoPrepared) videoView.pause();
                 setLoopState("PAUSED");
                 hintTv.setText("已强制暂停当前片段，按 OK 键重听");
@@ -354,7 +391,7 @@ public final class MainActivity extends Activity {
                 hintTv.setText("⏪ 后退 5 秒自由寻道");
             } else if (activeIdx > 0) {
                 activeIdx--;
-                seekAndPlayCurrentChunk();
+                seekAndPlayCurrentChunk(false);
                 refreshChunkDisplay();
                 hintTv.setText("⏮ 回退至上一对话块 (" + (activeIdx + 1) + "/" + chunks.size() + ")");
             }
@@ -364,7 +401,7 @@ public final class MainActivity extends Activity {
                 hintTv.setText("⏩ 前进 5 秒自由寻道");
             } else if (activeIdx + 1 < chunks.size()) {
                 activeIdx++;
-                seekAndPlayCurrentChunk();
+                seekAndPlayCurrentChunk(false);
                 refreshChunkDisplay();
                 hintTv.setText("⏭ 进入下一对话块 (" + (activeIdx + 1) + "/" + chunks.size() + ")");
             }
@@ -415,12 +452,16 @@ public final class MainActivity extends Activity {
         }
     }
 
-    private void seekAndPlayCurrentChunk() {
+    private void seekAndPlayCurrentChunk(boolean isManualReplay) {
         if (chunks.isEmpty()) return;
+        loopGeneration++;
+        handler.removeCallbacks(loopTick);
         Ls100TvDb.ChunkItem cur = chunks.get(activeIdx);
-        db.incrementPlayCount(cur.id);
-        cur.playCount++;
-        if (cur.playCount > 3) cur.isFlaggedHard = true;
+        if (isManualReplay) {
+            db.incrementPlayCount(cur.id);
+            cur.playCount++;
+            if (cur.playCount > 3) cur.isFlaggedHard = true;
+        }
 
         setLoopState("SEEKING");
         if (videoPrepared) {
@@ -430,6 +471,7 @@ public final class MainActivity extends Activity {
         }
         setLoopState("PLAYING");
         refreshChunkDisplay();
+        handler.post(loopTick);
     }
 
     private void setLoopState(String s) {

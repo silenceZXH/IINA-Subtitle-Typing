@@ -118,6 +118,127 @@ export function parseSubtitleText(raw, extHint = "srt") {
   return cues;
 }
 
+/**
+ * 解析 ls100-avhelper 抽取出的全轨道内嵌字幕 TSV:
+ * 格式: stream_idx \t codec_id \t start_ms \t end_ms \t raw_text
+ * 自动从多国语言轨道（英/印/马/泰/简中/繁中等）中甄别最佳「英文轨」与「简体中文轨」并按时间轴对齐配对
+ */
+export function parseEmbeddedTsvBilingual(tsvRaw) {
+  if (!tsvRaw || !tsvRaw.trim()) return [];
+
+  const byStream = new Map();
+  const assPrefixRe = /^\d+,\d+,[^,]*,[^,]*,\d+,\d+,\d+,[^,]*,(.*)$/;
+
+  for (const rawLine of String(tsvRaw).split("\n")) {
+    if (!rawLine) continue;
+    const cols = rawLine.split("\t");
+    if (cols.length < 5) continue;
+    const sIdx = Number(cols[0]);
+    const startMs = Number(cols[2]);
+    const endMs = Math.max(startMs + 200, Number(cols[3]));
+    let text = cols.slice(4).join(" ").trim();
+    const assMatch = text.match(assPrefixRe);
+    if (assMatch) text = assMatch[1];
+
+    text = text
+      .replace(/\\[Nn]/g, " ")
+      .split("\n")
+      .map(cleanDialogueLine)
+      .filter(Boolean)
+      .join(" ")
+      .replace(/\s+/g, " ")
+      .trim();
+    if (!text) continue;
+
+    if (!byStream.has(sIdx)) byStream.set(sIdx, []);
+    const arr = byStream.get(sIdx);
+    // 去重同时间戳重复包
+    const prev = arr[arr.length - 1];
+    if (prev && prev.startMs === startMs && prev.text === text) continue;
+    arr.push({ startMs, endMs, text });
+  }
+
+  if (byStream.size === 0) return [];
+
+  const enStopRe = /\b(the|you|to|and|is|it|that|of|in|for|me|what|on|with|this|are|have|not|don't|you're|we|he|she)\b/gi;
+  const simpCharsRe = /[这们没说还儿个把让东对会里为发觉着么国头实听学]/g;
+  const tradCharsRe = /[這們沒說還兒個讓東對會裡為發覺著麼國頭實聽學]/g;
+
+  let bestEnStream = null;
+  let bestEnScore = -1;
+  let bestCnStream = null;
+  let bestCnScore = -1;
+
+  for (const [sIdx, items] of byStream.entries()) {
+    const sample = items
+      .slice(0, 120)
+      .map((x) => x.text)
+      .join(" ");
+    const enHits = (sample.match(enStopRe) || []).length;
+    const cjkHits = (sample.match(/[\u4e00-\u9fff]/g) || []).length;
+    const simpHits = (sample.match(simpCharsRe) || []).length;
+    const tradHits = (sample.match(tradCharsRe) || []).length;
+
+    if (enHits > bestEnScore && enHits >= 3 && cjkHits < enHits) {
+      bestEnScore = enHits;
+      bestEnStream = sIdx;
+    }
+    if (cjkHits >= 5) {
+      // 优先选择简体中文字幕轨（简体特征字加权，繁体特征字扣权）
+      const cnScore = cjkHits + simpHits * 4 - tradHits * 2;
+      if (cnScore > bestCnScore) {
+        bestCnScore = cnScore;
+        bestCnStream = sIdx;
+      }
+    }
+  }
+
+  // 若无标准英文轨，退化取第一条字幕轨
+  if (bestEnStream === null) {
+    bestEnStream = byStream.keys().next().value;
+  }
+
+  const enCues = (byStream.get(bestEnStream) || []).sort((a, b) => a.startMs - b.startMs);
+  const cnCues =
+    bestCnStream !== null && bestCnStream !== bestEnStream
+      ? (byStream.get(bestCnStream) || []).sort((a, b) => a.startMs - b.startMs)
+      : [];
+
+  return enCues.map((en) => {
+    // 若单轨本身就是双语混排，走 splitBilingualLines
+    const selfSplit = splitBilingualLines([en.text]);
+    let enText = selfSplit ? selfSplit.enText : en.text;
+    let cnText = selfSplit ? selfSplit.cnText : null;
+
+    if (!cnText && cnCues.length > 0) {
+      // 在简体中文轨中寻找时间轴重叠度最高的翻译句
+      let bestOverlap = -1;
+      let matchedCn = null;
+      for (const cn of cnCues) {
+        if (cn.endMs < en.startMs - 600) continue;
+        if (cn.startMs > en.endMs + 600) break;
+        const overlapStart = Math.max(en.startMs, cn.startMs);
+        const overlapEnd = Math.min(en.endMs, cn.endMs);
+        const overlap = overlapEnd - overlapStart;
+        if (overlap > bestOverlap) {
+          bestOverlap = overlap;
+          matchedCn = cn.text;
+        }
+      }
+      if (matchedCn && bestOverlap >= -400) {
+        cnText = matchedCn;
+      }
+    }
+
+    return {
+      startMs: en.startMs,
+      endMs: en.endMs,
+      enText,
+      cnText,
+    };
+  });
+}
+
 function parseSrtOrVtt(content) {
   const body = content.replace(/^WEBVTT[^\n]*\n+/i, "");
   const blocks = body.split(/\n\s*\n/);
@@ -237,7 +358,9 @@ export function buildDialogueChunks(cues, cfg = DEFAULT_CHUNKER_CONFIG) {
       idx += 1;
       groupEnd = Math.max(groupEnd, next.endMs);
       enList.push(next.enText);
-      if (next.cnText) cnList.push(next.cnText);
+      if (next.cnText && cnList[cnList.length - 1] !== next.cnText) {
+        cnList.push(next.cnText);
+      }
       count += 1;
     }
 

@@ -106,8 +106,8 @@ test("IINA Plugin E2E: ASS parsing, typing state machine, blind sub-visibility, 
   const sampleAss = `[Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 Dialogue: 0,0:00:01.00,0:00:02.00,Default,,0,0,0,,[Music]
-Dialogue: 0,0:00:02.50,0:00:05.00,Default,,0,0,0,,{\\an8}<i>Hello, Ross!</i>
-Dialogue: 0,0:00:06.00,0:00:08.50,Default,,0,0,0,,How are you doing?
+Dialogue: 0,0:00:02.50,0:00:05.00,Default,,0,0,0,,{\\an8}<i>Hello, Ross!</i>\\N你好，罗斯！
+Dialogue: 0,0:00:06.00,0:00:08.50,Default,,0,0,0,,How are you doing?\\N你最近怎么样？
 `;
   const host = createMockIinaHost({
     "/Movies/Friends.S01E01.ass": sampleAss,

@@ -105,12 +105,18 @@
 
 本仓库已在 [`releases/`](./releases) 目录下预构建并通过端到端自动化验证的四端安装包，可直接下载使用：
 
-| 平台 | 安装包文件 | 说明 |
+| 平台 | 安装包文件 | 已验证能力与说明 |
 | :--- | :--- | :--- |
-| **macOS 桌面独立版** | [`releases/100LS-Studio-macOS-arm64.zip`](./releases/100LS-Studio-macOS-arm64.zip) | 解压即得原生签名 `100LS Studio.app`（AppKit + WKWebView + 原生 SQLite3，Apple Silicon 零依赖直开） |
-| **Windows 桌面独立版** | [`releases/100LS-Studio-Windows-x64.zip`](./releases/100LS-Studio-Windows-x64.zip) | 免安装绿色包，解压双击 `100LS Studio.exe`（或 `Start-100LS-Studio.bat`）即开 |
-| **Android TV 客厅大屏版** | [`releases/100LS-TV-v1.0.0.apk`](./releases/100LS-TV-v1.0.0.apk) | V2/V3 签名 APK，支持安卓电视盒、投影仪与平板安装，内置 `10086` 端口局域网手机快传 |
-| **IINA 播放器插件版** | [`releases/100LS-IINA-Plugin-v0.5.0.iinaplgz`](./releases/100LS-IINA-Plugin-v0.5.0.iinaplgz) | 双击直装，或在 IINA 插件设置中填入 `silenceZXH/IINA-Subtitle-Typing` 自动安装更新 |
+| **macOS 桌面独立版** | [`releases/100LS-Studio-macOS-arm64.dmg`](./releases/100LS-Studio-macOS-arm64.dmg)<br>[`releases/100LS-Studio-macOS-arm64.zip`](./releases/100LS-Studio-macOS-arm64.zip) | 原生 `AppKit + WKWebView + AVFoundation + SQLite3`，内置 41 个 arm64 FFmpeg 库（不依赖 IINA），支持单选 `.mkv/.mp4` 自动无损封装、DDP5.1 音轨解码、内嵌中英双语轨自动配对、原生 `NSSavePanel` 导出 |
+| **Windows 桌面独立版** | [`releases/100LS-Studio-Windows-x64.zip`](./releases/100LS-Studio-Windows-x64.zip) | 绿色包内含 `100LS Studio.exe`（本地版需 `.NET 8`，CI 产物为自包含单文件版）；支持 `.mp4/.webm` + 同名 `.srt/.ass` |
+| **Android TV 客厅大屏版** | [`releases/100LS-TV-v1.0.0.apk`](./releases/100LS-TV-v1.0.0.apk) | V2/V3 签名 APK，支持遥控器 D-Pad 五向键盲操、片段无限循环、`.100ls.json` 同步与 `10086` 端口带 PIN 校验手机扫码快传 |
+| **IINA 播放器插件版** | [`releases/100LS-IINA-Plugin-v0.5.1.iinaplgz`](./releases/100LS-IINA-Plugin-v0.5.1.iinaplgz) | 双击直装，或在 IINA 插件设置中填入 `silenceZXH/IINA-Subtitle-Typing` 自动更新（支持双语自动拆离只打英文、连续字幕不漏句） |
+
+> **macOS 首次打开提示「无法验证开发者 / 已损坏」放行方法**：
+> 因目前使用 Ad-hoc 本地签名，首次从网络下载解压后，请**右键点击 `100LS Studio.app` → 选择「打开」**，或在终端执行一次：
+> ```bash
+> xattr -dr com.apple.quarantine "/Applications/100LS Studio.app"
+> ```
 
 - **完整技术与产品方案文档**：[`docs/100LS全平台英语精听与循环跟读工具完整方案.md`](./docs/100LS全平台英语精听与循环跟读工具完整方案.md)
 - **一键重编四端安装包并跑全套 E2E 测试**：

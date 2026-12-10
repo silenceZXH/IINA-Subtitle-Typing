@@ -1,9 +1,9 @@
 {
   "name": "iina-typing-practice",
   "identifier": "com.aaron.typing-practice",
-  "version": "0.5.0",
+  "version": "0.5.1",
   "ghRepo": "silenceZXH/IINA-Subtitle-Typing",
-  "ghVersion": 2,
+  "ghVersion": 3,
   "description": "100LS 英语精听与逐句跟读打字 IINA 插件（支持视频内嵌悬浮面板与独立窗口）",
   "author": {
     "name": "Aaron"

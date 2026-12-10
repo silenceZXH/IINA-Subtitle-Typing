@@ -11,8 +11,8 @@ echo "=========================================================="
 echo " [Stage 1/4] IINA 插件端到端状态机测试与 .iinaplgz 打包"
 echo "=========================================================="
 "$NODE_BIN" --test "$REPO_ROOT/desktop/test/iina-plugin.test.mjs"
-rm -f "$RELEASE_DIR/100LS-IINA-Plugin-v0.5.0.iinaplgz"
-(cd "$REPO_ROOT" && zip -q -r "$RELEASE_DIR/100LS-IINA-Plugin-v0.5.0.iinaplgz" Info.json src/ ui/ README.md)
+rm -f "$RELEASE_DIR"/100LS-IINA-Plugin-*.iinaplgz
+(cd "$REPO_ROOT" && zip -q -r "$RELEASE_DIR/100LS-IINA-Plugin-v0.5.1.iinaplgz" Info.json src/ ui/ README.md)
 
 echo "=========================================================="
 echo " [Stage 2/4] 桌面通用核心引擎与 SQLite 集成测试"

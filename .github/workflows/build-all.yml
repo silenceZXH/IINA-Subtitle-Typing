@@ -12,36 +12,52 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Pack IINA Plugin Archive
-        run: |
-          zip -r IINA-Subtitle-Typing.iinaplgz Info.json src/ ui/ README.md
-      - uses: actions/upload-artifact@v4
-        with:
-          name: 100LS-IINA-Plugin
-          path: IINA-Subtitle-Typing.iinaplgz
-
-  build-desktop:
-    name: Build 100LS Desktop (${{ matrix.os }})
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [macos-latest, windows-latest]
-    runs-on: ${{ matrix.os }}
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
       - uses: actions/setup-node@v4
         with:
           node-version: 24
-      - name: Run Core Engine & SQLite Tests
-        working-directory: desktop
-        run: node --test test/engine.test.mjs
-      - name: Run Rust Unit Tests
-        working-directory: desktop/src-tauri
-        run: cargo test
-      - uses: tauri-apps/tauri-action@v0
+      - name: Run IINA Plugin E2E & Engine Tests
+        run: |
+          node --test desktop/test/iina-plugin.test.mjs
+          node --test desktop/test/engine.test.mjs
+      - name: Pack IINA Plugin Archive
+        run: |
+          zip -r 100LS-IINA-Plugin-v0.5.1.iinaplgz Info.json src/ ui/ README.md
+      - uses: actions/upload-artifact@v4
         with:
-          projectPath: desktop/src-tauri
+          name: 100LS-IINA-Plugin
+          path: 100LS-IINA-Plugin-v0.5.1.iinaplgz
+
+  build-windows:
+    name: Build 100LS Windows Self-Contained EXE
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "8.0.x"
+      - name: Publish Standalone Single-File Windows EXE
+        run: |
+          dotnet publish desktop/windows-native/LS100WindowsHost.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -o dist-win
+          ./dist-win/"100LS Studio.exe" --self-test
+      - uses: actions/upload-artifact@v4
+        with:
+          name: 100LS-Studio-Windows-x64
+          path: dist-win/
+
+  build-macos:
+    name: Build 100LS macOS App Bundle
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build macOS App & Self-Test
+        run: |
+          chmod +x desktop/macos-native/build-macos.sh
+          ./desktop/macos-native/build-macos.sh
+          "./releases/100LS Studio.app/Contents/MacOS/100LSStudio" --self-test
+      - uses: actions/upload-artifact@v4
+        with:
+          name: 100LS-Studio-macOS-arm64
+          path: releases/100LS-Studio-macOS-arm64.zip
 
   build-android-tv:
     name: Build 100LS Android TV APK
@@ -52,11 +68,13 @@ jobs:
         with:
           distribution: temurin
           java-version: 17
-      - uses: gradle/actions/setup-gradle@v4
-      - name: Assemble Android TV Debug APK
-        working-directory: android-tv
-        run: gradle assembleDebug
+      - uses: android-actions/setup-android@v3
+      - name: Build & Sign Android TV APK
+        run: |
+          yes | sdkmanager "build-tools;35.0.0" "platforms;android-35"
+          chmod +x android-tv/build-apk.sh
+          ./android-tv/build-apk.sh
       - uses: actions/upload-artifact@v4
         with:
           name: 100LS-AndroidTV-APK
-          path: android-tv/app/build/outputs/apk/debug/*.apk
+          path: releases/100LS-TV-v1.0.0.apk

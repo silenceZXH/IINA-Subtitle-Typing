@@ -1,6 +1,8 @@
 import {
+  fnv1a64Hex,
   computeStringHash,
   parseSubtitleText,
+  parseEmbeddedTsvBilingual,
   buildDialogueChunks,
   tokenizeComparable,
   normalizeComparable,
@@ -64,15 +66,43 @@ Language fluency isn't about memorizing rules; it's muscle memory and reflex!
 语言的流利从来不是死记硬背语法规则，而是肌肉记忆与听觉条件反射！
 `;
 
-// ============ Tauri / Local Node SQLite / Browser 自动桥接层 ============
+// ============ Tauri / macOS Native / Local Node SQLite / Browser 自动桥接层 ============
 const tauriInvoke = window.__TAURI_INTERNALS__?.invoke || window.__TAURI__?.core?.invoke;
+const isMacNative = !!window.__LS100_MAC__;
 
-async function apiLoadSubtitle({ fileName, subtitleRaw, extHint, fileSize }) {
+function showToast(message, type = "info", durationMs = 3600) {
+  const box = document.getElementById("toast-container");
+  if (!box) return;
+  const item = document.createElement("div");
+  item.className = `toast-item ${type}`;
+  item.textContent = message;
+  box.appendChild(item);
+  setTimeout(() => {
+    item.style.opacity = "0";
+    item.style.transition = "opacity 0.2s";
+    setTimeout(() => item.remove(), 220);
+  }, durationMs);
+}
+
+async function computeVideoFileHash(file) {
+  const windowBytes = 64 * 1024;
+  const headBuf = new Uint8Array(await file.slice(0, Math.min(file.size, windowBytes)).arrayBuffer());
+  const chunks = [headBuf];
+  if (file.size > windowBytes) {
+    const tailBuf = new Uint8Array(await file.slice(Math.max(0, file.size - windowBytes)).arrayBuffer());
+    chunks.push(tailBuf);
+  }
+  return fnv1a64Hex(chunks, file.size);
+}
+
+async function apiLoadSubtitle({ fileName, subtitleRaw, extHint, fileSize, mediaHashOverride = null }) {
   if (tauriInvoke) {
     const res = await tauriInvoke("load_subtitle_payload", {
       fileName,
       subtitleRaw,
       extHint,
+      fileSize,
+      mediaHashOverride,
     });
     return normalizeRustSession(res);
   }
@@ -80,13 +110,13 @@ async function apiLoadSubtitle({ fileName, subtitleRaw, extHint, fileSize }) {
     const r = await fetch("/api/load-subtitle", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ fileName, subtitleRaw, extHint, fileSize }),
+      body: JSON.stringify({ fileName, subtitleRaw, extHint, fileSize, mediaHash: mediaHashOverride }),
     });
     if (r.ok) return await r.json();
   } catch (_) {}
 
-  // 纯浏览器离线回退
-  const mediaHash = computeStringHash(`${fileName}:${subtitleRaw}`);
+  // 纯浏览器离线回退（标记为临时会话，禁止写入数据库污染真实记录）
+  const mediaHash = mediaHashOverride || computeStringHash(`${fileName}:${subtitleRaw}`);
   const cues = parseSubtitleText(subtitleRaw, extHint);
   const rawChunks = buildDialogueChunks(cues);
   return {
@@ -99,6 +129,7 @@ async function apiLoadSubtitle({ fileName, subtitleRaw, extHint, fileSize }) {
       timelineOffsetMs: 0,
       currentStage: 4,
       lastPlayedChunkId: null,
+      isEphemeral: true,
     },
     chunks: rawChunks.map((c, i) => ({
       id: i + 1,
@@ -153,6 +184,7 @@ function normalizeRustSession(res) {
 }
 
 async function apiRecordPractice(params) {
+  if (state.media?.isEphemeral) return;
   if (tauriInvoke) {
     return tauriInvoke("record_chunk_practice", {
       chunkId: params.chunkId,
@@ -172,6 +204,7 @@ async function apiRecordPractice(params) {
 }
 
 async function apiSaveProgress(params) {
+  if (state.media?.isEphemeral) return;
   if (tauriInvoke) {
     return tauriInvoke("save_training_progress", {
       mediaHash: params.mediaHash,
@@ -190,6 +223,7 @@ async function apiSaveProgress(params) {
 }
 
 async function apiAddVocab(params) {
+  if (state.media?.isEphemeral) return Date.now();
   if (tauriInvoke) {
     return tauriInvoke("add_vocab_note", {
       chunkId: params.chunkId,
@@ -222,6 +256,7 @@ const state = {
   sidebarFilter: "all", // all | weak | vocab
   loopState: "IDLE", // IDLE | PLAYING | POST_ROLL | PAUSED | SEEKING
   hasVideoSource: false,
+  nativeVideoActive: false,
   speed: 1.0,
   abPauseDurationMs: 1200,
   stage5ShadowPauseMs: 1500,
@@ -238,8 +273,12 @@ const els = {
   sourceBadge: document.getElementById("source-badge"),
   loopStateBadge: document.getElementById("loop-state-badge"),
   stageBar: document.getElementById("stage-bar"),
+  openMediaBtn: document.getElementById("open-media-btn"),
   filePicker: document.getElementById("file-picker"),
   demoBtn: document.getElementById("demo-btn"),
+  loadingOverlay: document.getElementById("loading-overlay"),
+  loadingTitle: document.getElementById("loading-title"),
+  loadingDesc: document.getElementById("loading-desc"),
   chunkList: document.getElementById("chunk-list"),
   countAll: document.getElementById("count-all"),
   countWeak: document.getElementById("count-weak"),
@@ -342,6 +381,28 @@ function mountSession(session) {
   activateChunk(state.activeIdx, true);
 }
 
+function syncNativeVideoViewport() {
+  if (!isMacNative || !tauriInvoke) return;
+  const rect = els.dropZone.getBoundingClientRect();
+  const visible =
+    state.nativeVideoActive &&
+    state.stage !== 1 &&
+    els.shadowPrompt.classList.contains("hidden") &&
+    els.loadingOverlay.classList.contains("hidden");
+  tauriInvoke("native_player_layout", {
+    x: rect.left,
+    y: rect.top,
+    width: rect.width,
+    height: Math.max(0, rect.height - 48),
+    visible,
+  }).catch(() => {});
+}
+
+if (isMacNative) {
+  window.addEventListener("resize", syncNativeVideoViewport);
+  new ResizeObserver(() => syncNativeVideoViewport()).observe(els.dropZone);
+}
+
 function syncStageButtons() {
   document.querySelectorAll(".stage-pill").forEach((btn) => {
     btn.classList.toggle("active", Number(btn.dataset.stage) === state.stage);
@@ -350,6 +411,7 @@ function syncStageButtons() {
   els.typingZone.classList.toggle("hidden", state.stage !== 4);
   els.vocabPopover.classList.add("hidden");
   if (state.stage !== 5) els.shadowPrompt.classList.add("hidden");
+  syncNativeVideoViewport();
 }
 
 function updateCounts() {
@@ -478,33 +540,61 @@ function activateChunk(index, autoPlay = true) {
   }
 
   if (autoPlay) {
-    playActiveChunkFromStart();
+    playActiveChunkFromStart(false);
   } else {
     setLoopState("PAUSED");
   }
 }
 
-function playActiveChunkFromStart() {
+function playActiveChunkFromStart(isManualReplay = false) {
   const chunk = currentChunk();
   if (!chunk) return;
   stopLoopTimers();
 
   setLoopState("SEEKING");
-  chunk.playCount += 1;
-  if (chunk.playCount > 3 && !chunk.isFlaggedHard) {
-    chunk.isFlaggedHard = true;
-    els.flagHardBtn.classList.add("active");
-    renderSidebar();
+  // R7 语义修正：只有用户主动重听 (Tab / 重听按钮) 才累加 playCount，自动循环不污染薄弱句
+  if (isManualReplay) {
+    chunk.playCount += 1;
+    if (chunk.playCount > 3 && !chunk.isFlaggedHard) {
+      chunk.isFlaggedHard = true;
+      els.flagHardBtn.classList.add("active");
+      renderSidebar();
+    }
+    els.metricPlays.textContent = chunk.playCount;
+    apiRecordPractice({ chunkId: chunk.id, addPlay: 1, backspaces: state.currentBackspaces, mastered: false });
   }
-  els.metricPlays.textContent = chunk.playCount;
-  apiRecordPractice({ chunkId: chunk.id, addPlay: 1, backspaces: state.currentBackspaces, mastered: false });
 
   const offset = state.media?.timelineOffsetMs || 0;
   const startMs = Math.max(0, chunk.playStartMs + offset);
   const rawEndMs = Math.max(startMs + 300, chunk.endTimeMs + offset);
   const postRollEndMs = Math.max(rawEndMs, chunk.playEndMs + offset);
 
-  if (state.hasVideoSource) {
+  if (state.nativeVideoActive && tauriInvoke) {
+    syncNativeVideoViewport();
+    tauriInvoke("native_player_play_range", {
+      startMs,
+      speed: state.speed,
+    }).catch(() => {});
+    setLoopState("PLAYING");
+
+    state.loopTimer = setInterval(async () => {
+      try {
+        const res = await tauriInvoke("native_player_time", {});
+        const nowMs = res.currentMs ?? 0;
+        els.timeReadout.textContent = `${formatSec(nowMs)} / ${formatSec(state.media?.durationMs || res.durationMs || postRollEndMs)}`;
+
+        if (nowMs >= rawEndMs && nowMs < postRollEndMs && state.loopState === "PLAYING") {
+          setLoopState("POST_ROLL");
+        }
+        if (nowMs >= postRollEndMs) {
+          clearInterval(state.loopTimer);
+          state.loopTimer = null;
+          await tauriInvoke("native_player_pause", {});
+          onChunkPlaybackReachedEnd();
+        }
+      } catch (_) {}
+    }, 40);
+  } else if (state.hasVideoSource) {
     els.video.playbackRate = state.speed;
     els.video.preservesPitch = true;
     els.video.webkitPreservesPitch = true;
@@ -554,7 +644,7 @@ function onChunkPlaybackReachedEnd() {
     // Stage 1：遇到薄弱句自动 A-B 循环 2 次后继续下一句
     if (chunk.isFlaggedHard && state.stage1WeakRepeatDone < 1) {
       state.stage1WeakRepeatDone += 1;
-      state.pauseTimeout = setTimeout(() => playActiveChunkFromStart(), state.abPauseDurationMs);
+      state.pauseTimeout = setTimeout(() => playActiveChunkFromStart(false), state.abPauseDurationMs);
     } else {
       state.pauseTimeout = setTimeout(() => advanceNextChunk(), 450);
     }
@@ -564,8 +654,10 @@ function onChunkPlaybackReachedEnd() {
   if (state.stage === 5) {
     // Stage 5：每个 Dialogue Chunk 播放完毕停顿 1.5s 供大声影子跟读
     els.shadowPrompt.classList.remove("hidden");
+    syncNativeVideoViewport();
     state.pauseTimeout = setTimeout(() => {
       els.shadowPrompt.classList.add("hidden");
+      syncNativeVideoViewport();
       advanceNextChunk();
     }, state.stage5ShadowPauseMs);
     return;
@@ -575,7 +667,7 @@ function onChunkPlaybackReachedEnd() {
   state.pauseTimeout = setTimeout(() => {
     if (state.stage === 3) {
       // 原声对照查词模式：默认单段循环方便查词精读
-      playActiveChunkFromStart();
+      playActiveChunkFromStart(false);
     } else {
       advanceNextChunk();
     }
@@ -732,11 +824,20 @@ els.typingInput.addEventListener("keydown", async (e) => {
   if (!chunk || state.stage !== 4) return;
 
   if (e.key === "Backspace") {
+    // R7 语义修正：仅当正在删除“错误字符或多余字符”时才计入纠错次数
+    const typedNorm = normalizeComparable(els.typingInput.value);
+    const targetNorm = normalizeComparable(chunk.enText);
+    const deletingMistake =
+      typedNorm.length > 0 &&
+      (typedNorm.length > targetNorm.length ||
+        typedNorm[typedNorm.length - 1] !== targetNorm[typedNorm.length - 1]);
+    if (!deletingMistake) return;
+
     state.currentBackspaces += 1;
     chunk.backspaceCount = Math.max(chunk.backspaceCount, state.currentBackspaces);
     els.metricBackspaces.textContent = chunk.backspaceCount;
 
-    // 规则：单句 Backspace 修正次数 >= 2 次自动打上 WeakPoint 薄弱标记
+    // 规则：单句纠错 Backspace 修正次数 >= 2 次自动打上 WeakPoint 薄弱标记
     if (state.currentBackspaces >= 2 && !chunk.isFlaggedHard) {
       chunk.isFlaggedHard = true;
       els.flagHardBtn.classList.add("active");
@@ -750,7 +851,7 @@ els.typingInput.addEventListener("keydown", async (e) => {
     }
   } else if (e.key === "Tab") {
     e.preventDefault();
-    playActiveChunkFromStart();
+    playActiveChunkFromStart(true);
   } else if (e.key === "Enter") {
     e.preventDefault();
     if (e.shiftKey) {
@@ -808,20 +909,26 @@ els.playBtn.onclick = () => {
   if (!state.chunks.length) return;
   if (state.loopState === "PLAYING" || state.loopState === "POST_ROLL") {
     stopLoopTimers();
-    if (state.hasVideoSource) els.video.pause();
+    if (state.nativeVideoActive && tauriInvoke) {
+      tauriInvoke("native_player_pause", {}).catch(() => {});
+    } else if (state.hasVideoSource) {
+      els.video.pause();
+    }
     setLoopState("PAUSED");
   } else {
-    playActiveChunkFromStart();
+    playActiveChunkFromStart(false);
   }
 };
 
-els.replayBtn.onclick = () => playActiveChunkFromStart();
+els.replayBtn.onclick = () => playActiveChunkFromStart(true);
 els.prevBtn.onclick = () => activateChunk(state.activeIdx - 1, true);
 els.nextBtn.onclick = () => activateChunk(state.activeIdx + 1, true);
 
 els.speedSelect.onchange = () => {
   state.speed = Number(els.speedSelect.value);
-  if (state.hasVideoSource) {
+  if (state.nativeVideoActive && tauriInvoke) {
+    tauriInvoke("native_player_set_speed", { speed: state.speed }).catch(() => {});
+  } else if (state.hasVideoSource) {
     els.video.playbackRate = state.speed;
     els.video.preservesPitch = true;
   }
@@ -874,11 +981,63 @@ window.addEventListener("keydown", (e) => {
     if (btn) btn.click();
   } else if (!inInput && e.key === "Tab") {
     e.preventDefault();
-    playActiveChunkFromStart();
+    playActiveChunkFromStart(true);
   }
 });
 
-// ============ 文件拖入与选择器（支持视频 + 字幕 + .100ls.json） ============
+// ============ 文件拖入与原生选择器（支持单视频自动抽字幕 / 视频+字幕 / .100ls.json） ============
+async function importNativePaths(paths) {
+  if (!paths || !paths.length || !tauriInvoke) return;
+  els.loadingOverlay.classList.remove("hidden");
+  els.loadingTitle.textContent = "正在解析视频、音频与内嵌双语字幕...";
+  els.loadingDesc.textContent = "MKV 首次导入将进行无损快速封装并抽取出全部对话块";
+  syncNativeVideoViewport();
+
+  try {
+    const res = await tauriInvoke("import_native_media", { paths });
+    if (res.needsSubtitleOnly && res.embeddedTsv) {
+      const cues = parseEmbeddedTsvBilingual(res.embeddedTsv);
+      const chunks = buildDialogueChunks(cues);
+      if (chunks.length === 0) {
+        throw new Error("未能在视频内嵌轨或同目录找到可用文本字幕，请同时选中一个 .srt/.ass/.vtt 文件");
+      }
+      const saved = await tauriInvoke("commit_native_chunks", {
+        mediaHash: res.mediaHash,
+        fileName: res.fileName,
+        fileSize: res.fileSize,
+        durationMs: res.durationMs || chunks.at(-1)?.endTimeMs || 0,
+        sourceTag: res.sourceTag || "embedded:avhelper",
+        chunks,
+      });
+      mountNativeSession(saved, res.playablePath);
+    } else if (res.session) {
+      mountNativeSession(res.session, res.playablePath);
+    }
+    showToast(`已成功载入 ${res.fileName || "媒体文件"}`, "success");
+  } catch (err) {
+    showToast(`导入失败：${err.message || err}`, "error", 5500);
+  } finally {
+    els.loadingOverlay.classList.add("hidden");
+    syncNativeVideoViewport();
+  }
+}
+
+async function mountNativeSession(rustSession, playablePath) {
+  const session = normalizeRustSession(rustSession);
+  if (playablePath && tauriInvoke) {
+    await tauriInvoke("native_player_load", { path: playablePath });
+    state.nativeVideoActive = true;
+    state.hasVideoSource = true;
+    els.synthBackdrop.classList.add("hidden");
+  } else {
+    state.nativeVideoActive = false;
+    state.hasVideoSource = false;
+    els.synthBackdrop.classList.remove("hidden");
+  }
+  mountSession(session);
+  syncNativeVideoViewport();
+}
+
 async function handleFilesSelected(fileList) {
   const files = Array.from(fileList || []);
   if (!files.length) return;
@@ -894,79 +1053,126 @@ async function handleFilesSelected(fileList) {
     else if (/\.(mp4|mkv|webm|mov|mp3|wav|m4a)$/.test(lower)) videoFile = f;
   }
 
+  let videoHash = null;
   if (videoFile) {
-    els.video.src = URL.createObjectURL(videoFile);
-    state.hasVideoSource = true;
-    els.synthBackdrop.classList.add("hidden");
+    try {
+      videoHash = await computeVideoFileHash(videoFile);
+    } catch (_) {}
+    if (!isMacNative) {
+      els.video.src = URL.createObjectURL(videoFile);
+      state.hasVideoSource = true;
+      state.nativeVideoActive = false;
+      els.synthBackdrop.classList.add("hidden");
+    }
   }
 
   if (pkgFile) {
-    const rawJson = await pkgFile.text();
     try {
-      const r = await fetch("/api/import-100ls", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ packageJson: rawJson }),
-      });
-      if (r.ok) {
-        mountSession(await r.json());
-        return;
+      const rawJson = await pkgFile.text();
+      const pkg = JSON.parse(rawJson);
+      if (!pkg?.meta?.media_hash || !Array.isArray(pkg.scenes)) {
+        throw new Error("无效的 .100ls.json 同步包格式");
       }
-    } catch (_) {}
-
-    const pkg = JSON.parse(rawJson);
-    const flat = [];
-    let idCounter = 1;
-    for (const sc of pkg.scenes || []) {
-      for (const ch of sc.chunks || []) {
-        flat.push({
-          id: idCounter++,
+      if (!isMacNative) {
+        try {
+          const r = await fetch("/api/import-100ls", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ packageJson: rawJson }),
+          });
+          if (r.ok) {
+            mountSession(await r.json());
+            return;
+          }
+        } catch (_) {}
+      }
+      const flat = [];
+      let idCounter = 1;
+      for (const sc of pkg.scenes || []) {
+        for (const ch of sc.chunks || []) {
+          flat.push({
+            id: idCounter++,
+            mediaHash: pkg.meta.media_hash,
+            sceneIndex: sc.scene_index,
+            chunkIndex: ch.chunk_index,
+            startTimeMs: ch.start_ms,
+            endTimeMs: ch.end_ms,
+            playStartMs: Math.max(0, ch.start_ms - 400),
+            playEndMs: ch.end_ms + 600,
+            enText: ch.en,
+            cnText: ch.cn,
+            isMerged: false,
+            playCount: 0,
+            backspaceCount: ch.backspace_count || 0,
+            isMastered: false,
+            isFlaggedHard: !!ch.is_flagged_hard,
+            vocabulary: ch.vocabulary || [],
+          });
+        }
+      }
+      mountSession({
+        sourceTag: "import:100ls.json",
+        media: {
           mediaHash: pkg.meta.media_hash,
-          sceneIndex: sc.scene_index,
-          chunkIndex: ch.chunk_index,
-          startTimeMs: ch.start_ms,
-          endTimeMs: ch.end_ms,
-          playStartMs: Math.max(0, ch.start_ms - 400),
-          playEndMs: ch.end_ms + 600,
-          enText: ch.en,
-          cnText: ch.cn,
-          isMerged: false,
-          playCount: 0,
-          backspaceCount: ch.backspace_count || 0,
-          isMastered: false,
-          isFlaggedHard: !!ch.is_flagged_hard,
-          vocabulary: ch.vocabulary || [],
-        });
-      }
+          fileName: pkg.meta.file_name,
+          fileSize: rawJson.length,
+          durationMs: flat.at(-1)?.endTimeMs || 0,
+          timelineOffsetMs: pkg.meta.timeline_offset_ms || 0,
+          currentStage: pkg.training_state?.current_stage || 4,
+          lastPlayedChunkId: null,
+          isEphemeral: isMacNative,
+        },
+        chunks: flat,
+      });
+      showToast(`已导入同步包 ${pkg.meta.file_name} (${flat.length} 个对话块)`, "success");
+    } catch (err) {
+      showToast(`导入 .100ls.json 失败：${err.message || err}`, "error", 5000);
     }
-    mountSession({
-      sourceTag: "import:100ls.json",
-      media: {
-        mediaHash: pkg.meta.media_hash,
-        fileName: pkg.meta.file_name,
-        fileSize: rawJson.length,
-        durationMs: flat.at(-1)?.endTimeMs || 0,
-        timelineOffsetMs: pkg.meta.timeline_offset_ms || 0,
-        currentStage: pkg.training_state?.current_stage || 4,
-        lastPlayedChunkId: null,
-      },
-      chunks: flat,
-    });
     return;
   }
 
   if (subFile) {
-    const rawSub = await subFile.text();
-    const ext = subFile.name.split(".").pop() || "srt";
-    const session = await apiLoadSubtitle({
-      fileName: videoFile ? videoFile.name : subFile.name,
-      subtitleRaw: rawSub,
-      extHint: ext,
-      fileSize: videoFile ? videoFile.size : subFile.size,
-    });
-    mountSession(session);
+    try {
+      const rawSub = await subFile.text();
+      const ext = subFile.name.split(".").pop() || "srt";
+      const session = await apiLoadSubtitle({
+        fileName: videoFile ? videoFile.name : subFile.name,
+        subtitleRaw: rawSub,
+        extHint: ext,
+        fileSize: videoFile ? videoFile.size : subFile.size,
+        mediaHashOverride: videoHash,
+      });
+      if (!session.chunks || session.chunks.length === 0) {
+        showToast("字幕文件中未解析出有效对白，请检查格式", "error", 4500);
+        return;
+      }
+      mountSession(session);
+      showToast(`已载入 ${session.chunks.length} 个对话块`, "success");
+    } catch (err) {
+      showToast(`加载字幕失败：${err.message || err}`, "error", 4500);
+    }
+    return;
+  }
+
+  if (videoFile) {
+    showToast("网页模式无法直接抽取 MKV/MP4 内嵌字幕，请将同名 .srt/.ass 与视频一起拖入（macOS 原生版请直接点「载入视频/字幕」按钮）", "info", 6000);
   }
 }
+
+els.openMediaBtn.onclick = async () => {
+  if (isMacNative && tauriInvoke) {
+    try {
+      const paths = await tauriInvoke("open_native_media_dialog", {});
+      if (paths && paths.length > 0) {
+        await importNativePaths(paths);
+      }
+    } catch (err) {
+      showToast(`打开文件选择器失败：${err.message || err}`, "error");
+    }
+    return;
+  }
+  els.filePicker.click();
+};
 
 els.filePicker.onchange = (e) => handleFilesSelected(e.target.files);
 
@@ -983,6 +1189,10 @@ els.dropZone.addEventListener("drop", (e) => {
 
 els.demoBtn.onclick = async () => {
   state.hasVideoSource = false;
+  state.nativeVideoActive = false;
+  if (isMacNative && tauriInvoke) {
+    tauriInvoke("native_player_unload", {}).catch(() => {});
+  }
   els.video.removeAttribute("src");
   els.synthBackdrop.classList.remove("hidden");
   const session = await apiLoadSubtitle({
@@ -992,32 +1202,58 @@ els.demoBtn.onclick = async () => {
     fileSize: DEMO_SRT.length,
   });
   mountSession(session);
+  syncNativeVideoViewport();
 };
 
 // ============ 导出下载 (.100ls.json / Anki CSV / Markdown) ============
-function downloadTextFile(filename, content, mime = "text/plain;charset=utf-8") {
+async function downloadTextFile(filename, content, mime = "text/plain;charset=utf-8") {
+  if (isMacNative && tauriInvoke) {
+    try {
+      const res = await tauriInvoke("save_export_file", { defaultName: filename, content });
+      if (res?.saved) {
+        showToast(`已导出保存至：${res.path}`, "success", 4500);
+      }
+    } catch (err) {
+      showToast(`导出失败：${err.message || err}`, "error", 4500);
+    }
+    return;
+  }
   const blob = new Blob([content], { type: mime });
   const a = document.createElement("a");
   a.href = URL.createObjectURL(blob);
   a.download = filename;
   a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 1500);
+  showToast(`已导出 ${filename}`, "success");
 }
 
 els.exportJsonBtn.onclick = () => {
-  if (!state.media) return;
+  if (!state.media) return showToast("请先载入视频或演示场景再导出", "info");
   const base = state.media.fileName.replace(/\.[^.]+$/, "");
   downloadTextFile(`${base}.100ls.json`, build100lsJson(state.media, state.chunks), "application/json;charset=utf-8");
 };
 
 els.exportAnkiBtn.onclick = () => {
-  if (!state.media) return;
+  if (!state.media) return showToast("请先载入视频或演示场景再导出", "info");
   const base = state.media.fileName.replace(/\.[^.]+$/, "");
   downloadTextFile(`${base}_anki.csv`, "\uFEFF" + buildAnkiCsv(state.media, state.chunks, false), "text/csv;charset=utf-8");
 };
 
 els.exportMdBtn.onclick = () => {
-  if (!state.media) return;
+  if (!state.media) return showToast("请先载入视频或演示场景再导出", "info");
   const base = state.media.fileName.replace(/\.[^.]+$/, "");
   downloadTextFile(`${base}_100LS精听笔记.md`, buildMarkdownNotes(state.media, state.chunks), "text/markdown;charset=utf-8");
+};
+
+// 暴露给原生 E2E 测试钩子使用
+window.__ls100Debug = {
+  importNativePaths,
+  getState: () => ({
+    mediaHash: state.media?.mediaHash,
+    fileName: state.media?.fileName,
+    chunkCount: state.chunks.length,
+    loopState: state.loopState,
+    nativeVideoActive: state.nativeVideoActive,
+    stage: state.stage,
+  }),
 };

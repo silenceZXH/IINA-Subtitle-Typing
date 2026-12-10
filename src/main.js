@@ -171,17 +171,36 @@ function cleanSubtitleText(rawLine) {
   if (!rawLine) return "";
   let s = rawLine
     .replace(/\{[^}]*\}/g, "") // ASS 样式标签 {\an8} {\pos(...)}
-    .replace(/\\[Nn]/g, " ") // ASS 软硬换行
-    .replace(/\\h/g, " ") // ASS 硬空格
+    .replace(/\\[Nn]/g, "\n") // 保留换行以便中英双语拆离
+    .replace(/\\h/g, " ")
     .replace(/<[^>]+>/g, "") // HTML 行内标签 <i> <b> <font>
     .replace(/\[(?:music|applause|laughter|sighs?|groans?|音效|音乐|掌声)[^\]]*\]/gi, "")
     .replace(/\((?:music|applause|laughter|sighs?|groans?)[^)]*\)/gi, "")
     .replace(/[♪♫♬]+/g, "")
-    .replace(/\s+/g, " ")
     .trim();
-  // 过滤纯符号或空音效行
-  if (!/[a-zA-Z0-9\u4e00-\u9fff\u3040-\u30ff]/.test(s)) return "";
-  return s;
+  const lines = s
+    .split("\n")
+    .map((l) => l.replace(/\s+/g, " ").trim())
+    .filter((l) => /[a-zA-Z0-9\u4e00-\u9fff\u3040-\u30ff]/.test(l));
+  if (lines.length === 0) return "";
+
+  const enLines = [];
+  const otherLines = [];
+  for (const line of lines) {
+    const hasCjk = /[\u4e00-\u9fff]/.test(line);
+    const hasLatin = /[a-zA-Z]/.test(line);
+    if (hasCjk && !hasLatin) {
+      otherLines.push(line);
+    } else if (hasCjk && hasLatin) {
+      const cjkCount = (line.match(/[\u4e00-\u9fff]/g) || []).length;
+      const latinCount = (line.match(/[a-zA-Z]/g) || []).length;
+      if (cjkCount * 2 >= latinCount) otherLines.push(line);
+      else enLines.push(line);
+    } else {
+      enLines.push(line);
+    }
+  }
+  return (enLines.length > 0 ? enLines : otherLines).join(" ");
 }
 
 function stripBOM(s) {
@@ -269,7 +288,7 @@ function parseSRTorVTT(normalized) {
     if (!m) continue;
     const startTime = parseTime(m[1]);
     const endTime = parseTime(m[2]);
-    const text = lines.slice(timeIdx + 1).join(" ");
+    const text = lines.slice(timeIdx + 1).join("\n");
     items.push({ startTime, endTime, text });
   }
   return finalizeSubtitles(items);
@@ -461,7 +480,7 @@ function startEmbeddedFollowMode() {
         return;
       }
 
-      if (cleaned && !state.lastSubText) {
+      if (cleaned && cleaned !== state.lastSubText) {
         state.lastSubText = cleaned;
         stopEmbeddedFollowMode();
         enterEmbeddedTyping(cleaned);

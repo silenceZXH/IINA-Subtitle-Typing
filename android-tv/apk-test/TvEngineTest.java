@@ -27,19 +27,20 @@ public final class TvEngineTest {
         if (chunks.get(1).sceneIndex != 2) throw new AssertionError("Scene 2 split failed");
         if (!"嘿！ 没什么好说的！".equals(chunks.get(0).cnText)) throw new AssertionError("CN split failed: " + chunks.get(0).cnText);
 
-        // 3. 验证桌面导出的 .100ls.json 跨端同步包解析
+        // 3. 验证桌面导出的 .100ls.json 跨端同步包解析（含嵌套 vocabulary 数组、多句与转义引号）
         String samplePkg = "{\n" +
                 "  \"schema_version\": \"1.0.0\",\n" +
                 "  \"meta\": { \"media_hash\": \"" + hash + "\", \"file_name\": \"Friends.S01E01.mkv\", \"timeline_offset_ms\": 150.0 },\n" +
                 "  \"scenes\": [\n" +
                 "    { \"scene_index\": 1, \"title\": \"Scene 1\", \"chunks\": [\n" +
-                "      { \"chunk_index\": 1, \"start_ms\": 12500, \"end_ms\": 15800, \"en\": \"There's nothing to tell!\", \"cn\": \"没什么好说的！\", \"is_flagged_hard\": true }\n" +
+                "      { \"chunk_index\": 1, \"start_ms\": 12500, \"end_ms\": 15800, \"en\": \"There's nothing to tell!\", \"cn\": \"没什么好说的！\", \"is_flagged_hard\": true, \"vocabulary\": [{ \"word\": \"guy\", \"phonetic\": \"ɡaɪ\" }] },\n" +
+                "      { \"chunk_index\": 2, \"start_ms\": 16200, \"end_ms\": 19400, \"en\": \"C'mon, you're going out!\", \"cn\": \"得了吧！\", \"is_flagged_hard\": false, \"vocabulary\": [] }\n" +
                 "    ]}\n" +
                 "  ]\n" +
                 "}";
         TvSubtitleEngine.ParsedPackage pkg = TvSubtitleEngine.parse100lsJsonLite(samplePkg);
-        if (!hash.equals(pkg.mediaHash) || pkg.chunks.size() != 1 || !pkg.chunks.get(0).isFlaggedHard) {
-            throw new AssertionError(".100ls.json cross-platform parse failed");
+        if (!hash.equals(pkg.mediaHash) || pkg.chunks.size() != 2 || !pkg.chunks.get(0).isFlaggedHard) {
+            throw new AssertionError(".100ls.json cross-platform parse failed, got chunks=" + pkg.chunks.size());
         }
 
         System.out.println("ANDROID_TV_ENGINE_E2E_OK: hash=" + hash + " (matches Node/Rust!), chunks=2, .100ls.json sync verified");

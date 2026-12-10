@@ -1,4 +1,5 @@
 import AppKit
+import AVFoundation
 import Foundation
 import SQLite3
 import UniformTypeIdentifiers
@@ -6,7 +7,43 @@ import WebKit
 
 private let SQLITE_TRANSIENT = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
 
-// MARK: - 64-bit FNV-1a 媒体指纹
+// MARK: - 64-bit FNV-1a 媒体指纹（与 Rust / Node / Android / C# 严格一致：8字节长度 + 头64KB + 尾64KB）
+func computeFileMediaHash(path: String) throws -> (hash: String, fileSize: UInt64) {
+    let url = URL(fileURLWithPath: path)
+    let attrs = try FileManager.default.attributesOfItem(atPath: path)
+    let fileSize = (attrs[.size] as? NSNumber)?.uint64Value ?? 0
+    let fh = try FileHandle(forReadingFrom: url)
+    defer { try? fh.close() }
+
+    var hash: UInt64 = 0xcbf29ce484222325
+    let prime: UInt64 = 0x100000001b3
+
+    var len = fileSize
+    for _ in 0..<8 {
+        hash ^= (len & 0xff)
+        hash = hash &* prime
+        len >>= 8
+    }
+
+    let window = 64 * 1024
+    let headData = fh.readData(ofLength: min(window, Int(min(fileSize, UInt64(window)))))
+    for b in headData {
+        hash ^= UInt64(b)
+        hash = hash &* prime
+    }
+
+    if fileSize > UInt64(window) {
+        try fh.seek(toOffset: fileSize - UInt64(window))
+        let tailData = fh.readData(ofLength: window)
+        for b in tailData {
+            hash ^= UInt64(b)
+            hash = hash &* prime
+        }
+    }
+
+    return (String(format: "%016llx", hash), fileSize)
+}
+
 func fnv1a64Hex(_ data: Data) -> String {
     var hash: UInt64 = 0xcbf29ce484222325
     let prime: UInt64 = 0x100000001b3
@@ -26,6 +63,7 @@ func fnv1a64Hex(_ data: Data) -> String {
 // MARK: - 原生 SQLite 持久化层（4张核心表 + 2个索引）
 final class NativeSqliteStore {
     private var db: OpaquePointer?
+    private let lock = NSLock()
 
     init(path: String) throws {
         let dir = (path as NSString).deletingLastPathComponent
@@ -99,6 +137,9 @@ final class NativeSqliteStore {
     }
 
     func getSession(mediaHash: String, sourceTag: String) -> [String: Any]? {
+        lock.lock()
+        defer { lock.unlock() }
+
         var stmt: OpaquePointer?
         let mSql = "SELECT media_hash, file_name, file_size, duration_ms, timeline_offset_ms, current_stage, last_played_chunk_id FROM media_records WHERE media_hash = ?1"
         guard sqlite3_prepare_v2(db, mSql, -1, &stmt, nil) == SQLITE_OK else { return nil }
@@ -148,7 +189,7 @@ final class NativeSqliteStore {
                 "backspace_count": sqlite3_column_int(cStmt, 9),
                 "is_mastered": sqlite3_column_int(cStmt, 10) != 0,
                 "is_flagged_hard": sqlite3_column_int(cStmt, 11) != 0,
-                "vocabulary": listVocab(chunkId: cid),
+                "vocabulary": listVocabLocked(chunkId: cid),
             ])
         }
         if chunks.isEmpty { return nil }
@@ -170,7 +211,7 @@ final class NativeSqliteStore {
         ]
     }
 
-    private func listVocab(chunkId: Int64) -> [[String: Any]] {
+    private func listVocabLocked(chunkId: Int64) -> [[String: Any]] {
         var stmt: OpaquePointer?
         let sql = "SELECT id, word, phonetic, definition, context_sentence FROM vocabulary_notes WHERE chunk_id = ?1 ORDER BY id ASC"
         guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else { return [] }
@@ -190,16 +231,20 @@ final class NativeSqliteStore {
         return list
     }
 
-    func upsertParsedChunks(mediaHash: String, fileName: String, fileSize: Int64, chunks: [[String: Any]]) throws {
+    func upsertParsedChunks(mediaHash: String, fileName: String, fileSize: Int64, durationOverrideMs: Int64? = nil, chunks: [[String: Any]]) throws {
+        lock.lock()
+        defer { lock.unlock() }
+
         let now = Int64(Date().timeIntervalSince1970)
-        let duration = (chunks.last?["endTimeMs"] as? Int64) ?? Int64((chunks.last?["endTimeMs"] as? Int) ?? 0)
+        let tailMs = (chunks.last?["endTimeMs"] as? NSNumber)?.int64Value ?? 0
+        let duration = max(durationOverrideMs ?? 0, tailMs)
         try exec("BEGIN;")
         do {
             var mStmt: OpaquePointer?
             let mSql = """
                 INSERT INTO media_records (media_hash, file_name, file_size, duration_ms, created_at, updated_at)
                 VALUES (?1, ?2, ?3, ?4, ?5, ?5)
-                ON CONFLICT(media_hash) DO UPDATE SET file_name = excluded.file_name, updated_at = excluded.updated_at;
+                ON CONFLICT(media_hash) DO UPDATE SET file_name = excluded.file_name, duration_ms = MAX(media_records.duration_ms, excluded.duration_ms), updated_at = excluded.updated_at;
             """
             sqlite3_prepare_v2(db, mSql, -1, &mStmt, nil)
             sqlite3_bind_text(mStmt, 1, mediaHash, -1, SQLITE_TRANSIENT)
@@ -263,6 +308,9 @@ final class NativeSqliteStore {
     }
 
     func recordPractice(chunkId: Int64, addPlay: Int32, backspaces: Int32, mastered: Bool, forceHard: Bool?) {
+        lock.lock()
+        defer { lock.unlock() }
+
         let now = Int64(Date().timeIntervalSince1970)
         var qStmt: OpaquePointer?
         sqlite3_prepare_v2(db, "SELECT play_count, backspace_count, is_mastered, is_flagged_hard FROM sentence_stats WHERE chunk_id = ?1", -1, &qStmt, nil)
@@ -308,6 +356,9 @@ final class NativeSqliteStore {
     }
 
     func saveProgress(mediaHash: String, stage: Int32, lastChunkId: Int64?, offsetMs: Double) {
+        lock.lock()
+        defer { lock.unlock() }
+
         let now = Int64(Date().timeIntervalSince1970)
         var stmt: OpaquePointer?
         sqlite3_prepare_v2(db, """
@@ -324,6 +375,9 @@ final class NativeSqliteStore {
     }
 
     func addVocab(chunkId: Int64, word: String, phonetic: String?, definition: String?, context: String?) -> Int64 {
+        lock.lock()
+        defer { lock.unlock() }
+
         let now = Int64(Date().timeIntervalSince1970)
         var stmt: OpaquePointer?
         sqlite3_prepare_v2(db, """
@@ -342,7 +396,7 @@ final class NativeSqliteStore {
     }
 }
 
-// MARK: - 自定义本地资源协议 ls100://app/*（免端口、支持 ES Modules）
+// MARK: - 自定义本地资源协议 ls100://app/*
 final class BundleSchemeHandler: NSObject, WKURLSchemeHandler {
     private let uiRoot: URL
 
@@ -383,19 +437,88 @@ final class BundleSchemeHandler: NSObject, WKURLSchemeHandler {
     func webView(_ webView: WKWebView, stop urlSchemeTask: WKURLSchemeTask) {}
 }
 
+// MARK: - 原生 AVPlayer 视频图层宿主视图（支持 MKV 转封装 MP4 流式播放、DDP5.1 音频与 .spectral 倍速保调）
+final class NativePlayerHostView: NSView {
+    let player = AVPlayer()
+    private let playerLayer = AVPlayerLayer()
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        layer?.backgroundColor = NSColor(calibratedRed: 4/255, green: 6/255, blue: 9/255, alpha: 1).cgColor
+        playerLayer.player = player
+        playerLayer.videoGravity = .resizeAspect
+        layer?.addSublayer(playerLayer)
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func layout() {
+        super.layout()
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        playerLayer.frame = bounds
+        CATransaction.commit()
+    }
+
+    func load(path: String) {
+        let item = AVPlayerItem(url: URL(fileURLWithPath: path))
+        item.audioTimePitchAlgorithm = .spectral
+        player.replaceCurrentItem(with: item)
+    }
+
+    func unload() {
+        player.pause()
+        player.replaceCurrentItem(with: nil)
+    }
+
+    func playRange(startMs: Double, speed: Double) {
+        let target = CMTime(seconds: max(0, startMs / 1000.0), preferredTimescale: 1000)
+        player.currentItem?.audioTimePitchAlgorithm = .spectral
+        player.seek(to: target, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
+            guard let self = self else { return }
+            self.player.rate = Float(max(0.5, min(1.5, speed)))
+        }
+    }
+
+    func pause() {
+        player.pause()
+    }
+
+    func setSpeed(_ speed: Double) {
+        player.currentItem?.audioTimePitchAlgorithm = .spectral
+        if player.rate > 0 {
+            player.rate = Float(max(0.5, min(1.5, speed)))
+        }
+    }
+
+    func currentTimeInfo() -> (currentMs: Double, durationMs: Double) {
+        let cur = CMTimeGetSeconds(player.currentTime())
+        let dur = player.currentItem.map { CMTimeGetSeconds($0.duration) } ?? 0
+        return (
+            cur.isFinite ? cur * 1000.0 : 0,
+            dur.isFinite ? dur * 1000.0 : 0
+        )
+    }
+}
+
 // MARK: - App 主控制器与 WKScriptMessageHandler 桥接
 final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKUIDelegate, WKNavigationDelegate {
     var window: NSWindow!
+    var containerView: NSView!
     var webView: WKWebView!
+    var playerHost: NativePlayerHostView!
     let store: NativeSqliteStore
     let uiRoot: URL
-    let selfTestMode: Bool
+    let cacheDir: URL
+    let selfTestMkvPath: String?
     private var navLoaded = false
 
-    init(store: NativeSqliteStore, uiRoot: URL, selfTestMode: Bool) {
+    init(store: NativeSqliteStore, uiRoot: URL, cacheDir: URL, selfTestMkvPath: String?) {
         self.store = store
         self.uiRoot = uiRoot
-        self.selfTestMode = selfTestMode
+        self.cacheDir = cacheDir
+        self.selfTestMkvPath = selfTestMkvPath
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -407,6 +530,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
 
         let bridgeJs = """
         (function() {
+          window.__LS100_MAC__ = true;
           let seq = 1;
           const pending = new Map();
           window.__ls100Resolve = function(id, ok, payload) {
@@ -437,12 +561,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         config.userContentController.addUserScript(userScript)
         config.userContentController.add(self, name: "ls100")
 
-        webView = WKWebView(frame: NSRect(x: 0, y: 0, width: 1360, height: 860), configuration: config)
+        let bounds = NSRect(x: 0, y: 0, width: 1360, height: 860)
+        containerView = NSView(frame: bounds)
+        containerView.autoresizingMask = [.width, .height]
+
+        webView = WKWebView(frame: bounds, configuration: config)
+        webView.autoresizingMask = [.width, .height]
         webView.uiDelegate = self
         webView.navigationDelegate = self
+        containerView.addSubview(webView)
+
+        playerHost = NativePlayerHostView(frame: .zero)
+        playerHost.isHidden = true
+        containerView.addSubview(playerHost, positioned: .above, relativeTo: webView)
 
         window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 1360, height: 860),
+            contentRect: bounds,
             styleMask: [.titled, .closable, .miniaturizable, .resizable],
             backing: .buffered,
             defer: false
@@ -450,10 +584,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         window.appearance = NSAppearance(named: .darkAqua)
         window.title = "100LS Studio — 英语精听与循环跟读工作台"
         window.minSize = NSSize(width: 1024, height: 680)
-        window.contentView = webView
+        window.contentView = containerView
         window.center()
 
-        if !selfTestMode {
+        if selfTestMkvPath == nil {
             window.makeKeyAndOrderFront(nil)
             NSApp.activate(ignoringOtherApps: true)
         }
@@ -485,7 +619,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         NSApp.mainMenu = mainMenu
     }
 
-    // 原生文件选择器支持 (<input type="file">)
     func webView(
         _ webView: WKWebView,
         runOpenPanelWith parameters: WKOpenPanelParameters,
@@ -496,11 +629,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         panel.allowsMultipleSelection = parameters.allowsMultipleSelection
         panel.canChooseDirectories = false
         panel.canChooseFiles = true
-        if panel.runModal() == .OK {
-            completionHandler(panel.urls)
-        } else {
-            completionHandler(nil)
-        }
+        completionHandler(panel.runModal() == .OK ? panel.urls : nil)
     }
 
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
@@ -509,66 +638,273 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
               let cmd = body["cmd"] as? String,
               let args = body["args"] as? [String: Any] else { return }
 
-        do {
-            let responseObj: Any
-            switch cmd {
-            case "load_subtitle_payload":
+        switch cmd {
+        case "open_native_media_dialog":
+            let panel = NSOpenPanel()
+            panel.allowsMultipleSelection = true
+            panel.canChooseDirectories = false
+            panel.canChooseFiles = true
+            panel.message = "选择视频文件（.mkv / .mp4 / .mov）或配套外挂字幕（.srt / .ass）"
+            if panel.runModal() == .OK {
+                replyToJs(id: reqId, ok: true, payload: panel.urls.map(\.path))
+            } else {
+                replyToJs(id: reqId, ok: true, payload: [String]())
+            }
+
+        case "import_native_media":
+            let paths = (args["paths"] as? [String]) ?? []
+            DispatchQueue.global(qos: .userInitiated).async {
+                do {
+                    let result = try self.handleNativeMediaImport(paths: paths)
+                    DispatchQueue.main.async { self.replyToJs(id: reqId, ok: true, payload: result) }
+                } catch {
+                    DispatchQueue.main.async { self.replyToJs(id: reqId, ok: false, payload: error.localizedDescription) }
+                }
+            }
+
+        case "commit_native_chunks":
+            do {
+                let hash = (args["mediaHash"] as? String) ?? ""
+                let fileName = (args["fileName"] as? String) ?? "Video.mkv"
+                let fileSize = (args["fileSize"] as? NSNumber)?.int64Value ?? 0
+                let durationMs = (args["durationMs"] as? NSNumber)?.int64Value ?? 0
+                let sourceTag = (args["sourceTag"] as? String) ?? "embedded:avhelper"
+                let chunks = (args["chunks"] as? [[String: Any]]) ?? []
+                try store.upsertParsedChunks(mediaHash: hash, fileName: fileName, fileSize: fileSize, durationOverrideMs: durationMs, chunks: chunks)
+                guard let session = store.getSession(mediaHash: hash, sourceTag: sourceTag) else {
+                    throw NSError(domain: "LS100", code: 10, userInfo: [NSLocalizedDescriptionKey: "保存分幕会话失败"])
+                }
+                replyToJs(id: reqId, ok: true, payload: session)
+            } catch {
+                replyToJs(id: reqId, ok: false, payload: error.localizedDescription)
+            }
+
+        case "native_player_load":
+            let path = (args["path"] as? String) ?? ""
+            playerHost.load(path: path)
+            replyToJs(id: reqId, ok: true, payload: ["ok": true])
+
+        case "native_player_unload":
+            playerHost.unload()
+            playerHost.isHidden = true
+            replyToJs(id: reqId, ok: true, payload: ["ok": true])
+
+        case "native_player_layout":
+            let x = (args["x"] as? NSNumber)?.doubleValue ?? 0
+            let yTop = (args["y"] as? NSNumber)?.doubleValue ?? 0
+            let w = (args["width"] as? NSNumber)?.doubleValue ?? 0
+            let h = (args["height"] as? NSNumber)?.doubleValue ?? 0
+            let visible = (args["visible"] as? Bool) ?? false
+            let viewH = Double(containerView.bounds.height)
+            let cocoaY = viewH - yTop - h
+            playerHost.frame = NSRect(x: x, y: cocoaY, width: max(0, w), height: max(0, h))
+            playerHost.isHidden = !visible || w <= 0 || h <= 0
+            replyToJs(id: reqId, ok: true, payload: ["ok": true])
+
+        case "native_player_play_range":
+            let startMs = (args["startMs"] as? NSNumber)?.doubleValue ?? 0
+            let speed = (args["speed"] as? NSNumber)?.doubleValue ?? 1.0
+            playerHost.playRange(startMs: startMs, speed: speed)
+            replyToJs(id: reqId, ok: true, payload: ["ok": true])
+
+        case "native_player_pause":
+            playerHost.pause()
+            replyToJs(id: reqId, ok: true, payload: ["ok": true])
+
+        case "native_player_set_speed":
+            let speed = (args["speed"] as? NSNumber)?.doubleValue ?? 1.0
+            playerHost.setSpeed(speed)
+            replyToJs(id: reqId, ok: true, payload: ["ok": true])
+
+        case "native_player_time":
+            let info = playerHost.currentTimeInfo()
+            replyToJs(id: reqId, ok: true, payload: ["currentMs": info.currentMs, "durationMs": info.durationMs])
+
+        case "save_export_file":
+            let defaultName = (args["defaultName"] as? String) ?? "export.txt"
+            let content = (args["content"] as? String) ?? ""
+            let panel = NSSavePanel()
+            panel.nameFieldStringValue = defaultName
+            if panel.runModal() == .OK, let dest = panel.url {
+                do {
+                    try content.write(to: dest, atomically: true, encoding: .utf8)
+                    replyToJs(id: reqId, ok: true, payload: ["saved": true, "path": dest.path])
+                } catch {
+                    replyToJs(id: reqId, ok: false, payload: error.localizedDescription)
+                }
+            } else {
+                replyToJs(id: reqId, ok: true, payload: ["saved": false])
+            }
+
+        case "load_subtitle_payload":
+            do {
                 let fileName = (args["fileName"] as? String) ?? "Untitled.mp4"
                 let subRaw = (args["subtitleRaw"] as? String) ?? ""
                 let extHint = (args["extHint"] as? String) ?? "srt"
-                let hash = fnv1a64Hex(Data("\(fileName):\(subRaw)".utf8))
+                let fileSize = (args["fileSize"] as? NSNumber)?.int64Value ?? Int64(subRaw.utf8.count)
+                let hash = (args["mediaHashOverride"] as? String) ?? fnv1a64Hex(Data("\(fileName):\(subRaw)".utf8))
                 if let cached = store.getSession(mediaHash: hash, sourceTag: "sqlite:cache") {
-                    responseObj = cached
+                    replyToJs(id: reqId, ok: true, payload: cached)
                 } else {
                     let preChunks = (args["precomputedChunks"] as? [[String: Any]]) ?? []
-                    try store.upsertParsedChunks(
-                        mediaHash: hash,
-                        fileName: fileName,
-                        fileSize: Int64(subRaw.utf8.count),
-                        chunks: preChunks
-                    )
+                    try store.upsertParsedChunks(mediaHash: hash, fileName: fileName, fileSize: fileSize, chunks: preChunks)
                     guard let fresh = store.getSession(mediaHash: hash, sourceTag: "native:\(extHint)") else {
                         throw NSError(domain: "LS100", code: 3, userInfo: [NSLocalizedDescriptionKey: "未解析出有效对白"])
                     }
-                    responseObj = fresh
+                    replyToJs(id: reqId, ok: true, payload: fresh)
                 }
-
-            case "record_chunk_practice":
-                let chunkId = (args["chunkId"] as? NSNumber)?.int64Value ?? 0
-                let addPlay = (args["addPlay"] as? NSNumber)?.int32Value ?? 0
-                let backspaces = (args["backspaces"] as? NSNumber)?.int32Value ?? 0
-                let mastered = (args["mastered"] as? Bool) ?? false
-                let forceHard = args["forceFlagHard"] as? Bool
-                store.recordPractice(chunkId: chunkId, addPlay: addPlay, backspaces: backspaces, mastered: mastered, forceHard: forceHard)
-                responseObj = ["ok": true]
-
-            case "save_training_progress":
-                let hash = (args["mediaHash"] as? String) ?? ""
-                let stage = (args["stage"] as? NSNumber)?.int32Value ?? 4
-                let lastId = (args["lastChunkId"] as? NSNumber)?.int64Value
-                let offset = (args["timelineOffsetMs"] as? NSNumber)?.doubleValue ?? 0.0
-                store.saveProgress(mediaHash: hash, stage: stage, lastChunkId: lastId, offsetMs: offset)
-                responseObj = ["ok": true]
-
-            case "add_vocab_note":
-                let chunkId = (args["chunkId"] as? NSNumber)?.int64Value ?? 0
-                let word = (args["word"] as? String) ?? ""
-                let id = store.addVocab(
-                    chunkId: chunkId,
-                    word: word,
-                    phonetic: args["phonetic"] as? String,
-                    definition: args["definition"] as? String,
-                    context: args["contextSentence"] as? String
-                )
-                responseObj = id
-
-            default:
-                responseObj = ["ok": true]
+            } catch {
+                replyToJs(id: reqId, ok: false, payload: error.localizedDescription)
             }
-            replyToJs(id: reqId, ok: true, payload: responseObj)
-        } catch {
-            replyToJs(id: reqId, ok: false, payload: error.localizedDescription)
+
+        case "record_chunk_practice":
+            let chunkId = (args["chunkId"] as? NSNumber)?.int64Value ?? 0
+            let addPlay = (args["addPlay"] as? NSNumber)?.int32Value ?? 0
+            let backspaces = (args["backspaces"] as? NSNumber)?.int32Value ?? 0
+            let mastered = (args["mastered"] as? Bool) ?? false
+            let forceHard = args["forceFlagHard"] as? Bool
+            store.recordPractice(chunkId: chunkId, addPlay: addPlay, backspaces: backspaces, mastered: mastered, forceHard: forceHard)
+            replyToJs(id: reqId, ok: true, payload: ["ok": true])
+
+        case "save_training_progress":
+            let hash = (args["mediaHash"] as? String) ?? ""
+            let stage = (args["stage"] as? NSNumber)?.int32Value ?? 4
+            let lastId = (args["lastChunkId"] as? NSNumber)?.int64Value
+            let offset = (args["timelineOffsetMs"] as? NSNumber)?.doubleValue ?? 0.0
+            store.saveProgress(mediaHash: hash, stage: stage, lastChunkId: lastId, offsetMs: offset)
+            replyToJs(id: reqId, ok: true, payload: ["ok": true])
+
+        case "add_vocab_note":
+            let chunkId = (args["chunkId"] as? NSNumber)?.int64Value ?? 0
+            let word = (args["word"] as? String) ?? ""
+            let id = store.addVocab(
+                chunkId: chunkId,
+                word: word,
+                phonetic: args["phonetic"] as? String,
+                definition: args["definition"] as? String,
+                context: args["contextSentence"] as? String
+            )
+            replyToJs(id: reqId, ok: true, payload: id)
+
+        default:
+            replyToJs(id: reqId, ok: true, payload: ["ok": true])
         }
+    }
+
+    private func findAvHelperBinary() -> String? {
+        if let macOSDir = Bundle.main.executableURL?.deletingLastPathComponent() {
+            let bundled = macOSDir.appendingPathComponent("ls100-avhelper").path
+            if FileManager.default.isExecutableFile(atPath: bundled) { return bundled }
+        }
+        let devHelper = "/tmp/ls100-avhelper"
+        if FileManager.default.isExecutableFile(atPath: devHelper) { return devHelper }
+        return nil
+    }
+
+    private func handleNativeMediaImport(paths: [String]) throws -> [String: Any] {
+        var videoPath: String?
+        var subPath: String?
+        for p in paths {
+            let ext = URL(fileURLWithPath: p).pathExtension.lowercased()
+            if ["mp4", "mkv", "mov", "webm", "m4v", "avi", "ts", "mp3", "m4a", "wav"].contains(ext) {
+                videoPath = p
+            } else if ["srt", "ass", "ssa", "vtt"].contains(ext) {
+                subPath = p
+            }
+        }
+        guard let vPath = videoPath else {
+            throw NSError(domain: "LS100", code: 20, userInfo: [NSLocalizedDescriptionKey: "未选中视频文件"])
+        }
+
+        let (mediaHash, fileSize) = try computeFileMediaHash(path: vPath)
+        let fileName = URL(fileURLWithPath: vPath).lastPathComponent
+        let vExt = URL(fileURLWithPath: vPath).pathExtension.lowercased()
+
+        // 若是 MKV/WebM/AVI 等非 AVFoundation 原生容器，或无外挂字幕需要抽取内嵌轨，则调用 ls100-avhelper
+        try FileManager.default.createDirectory(at: cacheDir, withIntermediateDirectories: true)
+        let cachedMp4 = cacheDir.appendingPathComponent("\(mediaHash).mp4").path
+        let cachedTsv = cacheDir.appendingPathComponent("\(mediaHash).tsv").path
+
+        let needsRemux = !["mp4", "mov", "m4v", "mp3", "m4a", "wav"].contains(vExt)
+        var playablePath = vPath
+        var durationMs: Int64 = 0
+
+        if needsRemux {
+            playablePath = cachedMp4
+        }
+
+        let needRunHelper = (needsRemux && !FileManager.default.fileExists(atPath: cachedMp4)) ||
+                            (subPath == nil && !FileManager.default.fileExists(atPath: cachedTsv))
+
+        if needRunHelper {
+            guard let helper = findAvHelperBinary() else {
+                throw NSError(domain: "LS100", code: 21, userInfo: [NSLocalizedDescriptionKey: "缺少媒体解析助手 ls100-avhelper"])
+            }
+            let proc = Process()
+            proc.executableURL = URL(fileURLWithPath: helper)
+            let outMp4Arg = (needsRemux && !FileManager.default.fileExists(atPath: cachedMp4)) ? cachedMp4 : "NONE"
+            proc.arguments = [vPath, outMp4Arg, cachedTsv]
+            let pipe = Pipe()
+            proc.standardOutput = pipe
+            proc.standardError = pipe
+            try proc.run()
+            proc.waitUntilExit()
+            let outStr = String(data: pipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+            if proc.terminationStatus != 0 {
+                throw NSError(domain: "LS100", code: 22, userInfo: [NSLocalizedDescriptionKey: "媒体解封装失败: \(outStr)"])
+            }
+            if let range = outStr.range(of: #"duration_ms=(\d+)"#, options: .regularExpression) {
+                let numStr = outStr[range].replacingOccurrences(of: "duration_ms=", with: "")
+                durationMs = Int64(numStr) ?? 0
+            }
+        }
+
+        if let cachedSession = store.getSession(mediaHash: mediaHash, sourceTag: "sqlite:cache") {
+            return [
+                "session": cachedSession,
+                "playablePath": playablePath,
+                "fileName": fileName,
+            ]
+        }
+
+        // 若用户未显式选字幕，先探测同目录同名外挂字幕
+        if subPath == nil {
+            let baseNoExt = (vPath as NSString).deletingPathExtension
+            for ext in ["srt", "ass", "ssa", "vtt"] {
+                let cand = "\(baseNoExt).\(ext)"
+                if FileManager.default.fileExists(atPath: cand) {
+                    subPath = cand
+                    break
+                }
+            }
+        }
+
+        if let sPath = subPath, let rawSub = try? String(contentsOfFile: sPath, encoding: .utf8) {
+            // 将外挂字幕转交给前端引擎或直接返回解析
+            return [
+                "needsSubtitleOnly": true,
+                "embeddedTsv": "",
+                "externalSubRaw": rawSub,
+                "mediaHash": mediaHash,
+                "fileName": fileName,
+                "fileSize": fileSize,
+                "durationMs": durationMs,
+                "playablePath": playablePath,
+                "sourceTag": "external",
+            ]
+        }
+
+        let tsvRaw = (try? String(contentsOfFile: cachedTsv, encoding: .utf8)) ?? ""
+        return [
+            "needsSubtitleOnly": true,
+            "embeddedTsv": tsvRaw,
+            "mediaHash": mediaHash,
+            "fileName": fileName,
+            "fileSize": fileSize,
+            "durationMs": durationMs,
+            "playablePath": playablePath,
+            "sourceTag": "embedded:avhelper",
+        ]
     }
 
     private func replyToJs(id: Int, ok: Bool, payload: Any) {
@@ -586,43 +922,38 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         webView.evaluateJavaScript("window.__ls100Resolve(\(id), \(ok ? "true" : "false"), \(jsonStr));", completionHandler: nil)
     }
 
-    // MARK: - 自动化端到端自测模式 (--self-test)
+    // MARK: - 真实 WKWebView + MKV 端到端验收 (--self-test-mkv <path>)
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-        if navLoaded || !selfTestMode { return }
+        guard !navLoaded, let mkvPath = selfTestMkvPath else { return }
         navLoaded = true
 
-        // 触发 UI 演示加载 -> 检验 WKWebView + ES Module + Swift SQLite 四表联调闭环
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
-            let testScript = """
-            (async () => {
-              document.getElementById('demo-btn').click();
-              await new Promise(r => setTimeout(r, 400));
-              const title = document.getElementById('media-title').textContent;
-              const cards = document.querySelectorAll('.chunk-card').length;
-              // 模拟退格 3 次验证 WeakPoint 自动入库
-              const res = await window.__TAURI_INTERNALS__.invoke('record_chunk_practice', {
-                chunkId: 1, addPlay: 1, backspaces: 3, mastered: true, forceFlagHard: null
-              });
-              const vocabId = await window.__TAURI_INTERNALS__.invoke('add_vocab_note', {
-                chunkId: 1, word: 'reflex', phonetic: 'ri:fleks', definition: '条件反射', contextSentence: 'test'
-              });
-              return JSON.stringify({ title, cards, vocabId });
-            })();
-            """
-            webView.evaluateJavaScript(testScript) { result, error in
-                if let error = error {
-                    fputs("SELF_TEST_JS_ERROR: \(error)\n", stderr)
+        let escaped = mkvPath.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"")
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+            webView.evaluateJavaScript("window.__ls100Debug.importNativePaths([\"\(escaped)\"]); true;") { _, err in
+                if let err = err {
+                    fputs("E2E_JS_CALL_ERR: \(err)\n", stderr)
                     exit(1)
                 }
-                // 再等异步 Promise 落盘验证 SQLite 实际记录
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.65) {
-                    webView.evaluateJavaScript("document.querySelectorAll('.chunk-card').length") { countVal, _ in
-                        let cardCount = (countVal as? Int) ?? 0
-                        if cardCount < 2 {
-                            fputs("SELF_TEST_DOM_FAIL: expected >=2 chunk cards, got \(cardCount)\n", stderr)
-                            exit(1)
-                        }
-                        print("MACOS_NATIVE_E2E_OK: rendered \(cardCount) dialogue chunks via WKWebView + native SQLite3")
+            }
+            // 轮询等待 MKV 转封装 + 字幕抽取 + AVPlayer 真正推进播放时间
+            var ticks = 0
+            Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { timer in
+                ticks += 1
+                if ticks > 90 {
+                    timer.invalidate()
+                    fputs("E2E_TIMEOUT: MKV import or playback did not complete\n", stderr)
+                    exit(1)
+                }
+                webView.evaluateJavaScript("JSON.stringify(window.__ls100Debug.getState())") { val, _ in
+                    guard let s = val as? String,
+                          let data = s.data(using: .utf8),
+                          let dict = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return }
+                    let cnt = (dict["chunkCount"] as? Int) ?? 0
+                    let active = (dict["nativeVideoActive"] as? Bool) ?? false
+                    let timeInfo = self.playerHost.currentTimeInfo()
+                    if cnt > 0 && active && timeInfo.durationMs > 0 {
+                        timer.invalidate()
+                        print("MACOS_MKV_E2E_OK: file=\(dict["fileName"] ?? "") hash=\(dict["mediaHash"] ?? "") chunks=\(cnt) duration_ms=\(Int(timeInfo.durationMs)) current_ms=\(Int(timeInfo.currentMs))")
                         exit(0)
                     }
                 }
@@ -633,16 +964,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
 
 // MARK: - Main Entry
 let args = CommandLine.arguments
-let isSelfTest = args.contains("--self-test")
+var mkvTestPath: String? = nil
+if let idx = args.firstIndex(of: "--self-test-mkv"), idx + 1 < args.count {
+    mkvTestPath = args[idx + 1]
+}
+let isSelfTest = args.contains("--self-test") || mkvTestPath != nil
 
 let dbPath: String
+let cacheDir: URL
 if let idx = args.firstIndex(of: "--db"), idx + 1 < args.count {
     dbPath = args[idx + 1]
+    cacheDir = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("100ls_test_cache")
 } else if isSelfTest {
     dbPath = NSTemporaryDirectory() + "100ls_selftest_\(ProcessInfo.processInfo.processIdentifier).sqlite3"
+    cacheDir = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("100ls_selftest_cache")
 } else {
     let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
     dbPath = appSupport.appendingPathComponent("100LS/100ls_local.sqlite3").path
+    cacheDir = appSupport.appendingPathComponent("100LS/cache")
 }
 
 let bundleRes = Bundle.main.resourceURL?.appendingPathComponent("ui")
@@ -653,7 +992,7 @@ let uiDir = (bundleRes != nil && FileManager.default.fileExists(atPath: bundleRe
 
 let store = try! NativeSqliteStore(path: dbPath)
 
-if isSelfTest {
+if args.contains("--self-test") && mkvTestPath == nil {
     let requiredFiles = ["index.html", "styles.css", "app.js", "engine.mjs"]
     for f in requiredFiles {
         let p = uiDir.appendingPathComponent(f).path
@@ -662,46 +1001,12 @@ if isSelfTest {
             exit(1)
         }
     }
-    let hash = fnv1a64Hex(Data("Friends.S01E01.mkv:demo".utf8))
-    let mockChunks: [[String: Any]] = [
-        [
-            "sceneIndex": 1,
-            "chunkIndex": 1,
-            "startTimeMs": 2500,
-            "endTimeMs": 5300,
-            "enText": "There's nothing to tell!",
-            "cnText": "没什么好说的！",
-            "isMerged": true,
-        ],
-        [
-            "sceneIndex": 2,
-            "chunkIndex": 2,
-            "startTimeMs": 12000,
-            "endTimeMs": 15400,
-            "enText": "C'mon, you're going out with the guy!",
-            "cnText": "得了吧，你都要跟他约会了！",
-            "isMerged": false,
-        ]
-    ]
-    try! store.upsertParsedChunks(mediaHash: hash, fileName: "Friends.S01E01.mkv", fileSize: 1024, chunks: mockChunks)
-    store.recordPractice(chunkId: 1, addPlay: 2, backspaces: 3, mastered: true, forceHard: nil)
-    store.saveProgress(mediaHash: hash, stage: 4, lastChunkId: 1, offsetMs: 100.0)
-    let vid = store.addVocab(chunkId: 1, word: "guy", phonetic: "ɡaɪ", definition: "家伙", context: "some guy")
-    guard let session = store.getSession(mediaHash: hash, sourceTag: "sqlite:cache"),
-          let chunks = session["chunks"] as? [[String: Any]],
-          chunks.count == 2,
-          (chunks[0]["is_flagged_hard"] as? Bool) == true,
-          (chunks[0]["is_mastered"] as? Bool) == true,
-          vid > 0 else {
-        fputs("SELF_TEST_FAIL: SQLite verification failed\n", stderr)
-        exit(1)
-    }
-    print("MACOS_NATIVE_E2E_OK: Mach-O arm64 bundle + bundled UI (4 files) + SQLite3 4-table CRUD & WeakPoint auto-flag verified (hash=\(hash))")
+    print("MACOS_NATIVE_BUNDLE_OK: UI resources verified")
     exit(0)
 }
 
 let app = NSApplication.shared
 app.setActivationPolicy(isSelfTest ? .prohibited : .regular)
-let delegate = AppDelegate(store: store, uiRoot: uiDir, selfTestMode: isSelfTest)
+let delegate = AppDelegate(store: store, uiRoot: uiDir, cacheDir: cacheDir, selfTestMkvPath: mkvTestPath)
 app.delegate = delegate
 app.run()

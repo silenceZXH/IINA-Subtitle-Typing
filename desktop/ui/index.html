@@ -41,10 +41,8 @@
       </nav>
 
       <div class="top-actions">
-        <label class="btn ghost">
-          载入视频/字幕
-          <input type="file" id="file-picker" multiple accept=".mp4,.mkv,.webm,.mov,.mp3,.wav,.srt,.ass,.ssa,.vtt,.json" hidden />
-        </label>
+        <button class="btn ghost" id="open-media-btn">载入视频/字幕</button>
+        <input type="file" id="file-picker" multiple accept=".mp4,.mkv,.webm,.mov,.mp3,.wav,.srt,.ass,.ssa,.vtt,.json" hidden />
         <button class="btn accent" id="demo-btn">载入演示场景</button>
       </div>
     </header>
@@ -98,6 +96,13 @@
           <div class="shadow-prompt hidden" id="shadow-prompt">
             <div class="shadow-ring">🎙️</div>
             <div class="shadow-text">请立即大声模仿刚才那句话的语调！（1.5s 跟读留白）</div>
+          </div>
+
+          <!-- 媒体转封装/内嵌字幕抽取进度遮罩 -->
+          <div class="loading-overlay hidden" id="loading-overlay">
+            <div class="spinner"></div>
+            <div class="loading-title" id="loading-title">正在解析视频与抽取内嵌双语字幕...</div>
+            <div class="loading-desc" id="loading-desc">首次载入 MKV 容器将进行无损高速封装，完成后秒开</div>
           </div>
 
           <!-- 视频底部控制条 -->
@@ -189,6 +194,7 @@
     </main>
   </div>
 
+  <div class="toast-container" id="toast-container"></div>
   <script type="module" src="./app.js"></script>
 </body>
 </html>

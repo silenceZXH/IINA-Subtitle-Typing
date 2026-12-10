@@ -27,6 +27,7 @@ public final class TvLanServer {
     private final int port;
     private final File uploadDir;
     private final OnUploadListener listener;
+    private final String pinCode;
     private volatile boolean running = false;
     private ServerSocket serverSocket;
 
@@ -34,6 +35,7 @@ public final class TvLanServer {
         this.port = port;
         this.uploadDir = uploadDir;
         this.listener = listener;
+        this.pinCode = String.valueOf(1000 + new java.util.Random().nextInt(9000));
         if (!uploadDir.exists()) uploadDir.mkdirs();
     }
 
@@ -82,7 +84,7 @@ public final class TvLanServer {
                 }
             }
         } catch (Exception ignored) {}
-        return "http://" + ip + ":" + getActualPort();
+        return "http://" + ip + ":" + getActualPort() + "/?pin=" + pinCode;
     }
 
     private void handleClient(Socket socket) {
@@ -99,18 +101,21 @@ public final class TvLanServer {
             String method = reqParts[0];
             String path = reqParts[1];
 
-            int contentLength = 0;
+            long contentLength = 0L;
             String fileNameHeader = "upload.srt";
+            String reqPin = "";
             for (String h : lines) {
                 String lower = h.toLowerCase();
                 if (lower.startsWith("content-length:")) {
-                    contentLength = Integer.parseInt(h.substring(15).trim());
+                    contentLength = Long.parseLong(h.substring(15).trim());
                 } else if (lower.startsWith("x-file-name:")) {
                     fileNameHeader = java.net.URLDecoder.decode(h.substring(12).trim(), "UTF-8");
+                } else if (lower.startsWith("x-pin:")) {
+                    reqPin = h.substring(6).trim();
                 }
             }
 
-            if ("GET".equalsIgnoreCase(method) && "/api/status".equals(path)) {
+            if ("GET".equalsIgnoreCase(method) && path.startsWith("/api/status")) {
                 sendResponse(out, "200 OK", "application/json; charset=utf-8",
                         "{\"ok\":true,\"app\":\"100LS-TV\",\"port\":" + getActualPort() + "}");
                 return;
@@ -122,13 +127,19 @@ public final class TvLanServer {
             }
 
             if ("POST".equalsIgnoreCase(method) && path.startsWith("/upload")) {
+                if (!pinCode.equals(reqPin) && !path.contains("pin=" + pinCode)) {
+                    sendResponse(out, "403 Forbidden", "application/json; charset=utf-8",
+                            "{\"ok\":false,\"error\":\"PIN mismatch\"}");
+                    return;
+                }
                 String safeName = fileNameHeader.replaceAll("[\\\\/:*?\"<>|]", "_");
                 File dest = new File(uploadDir, safeName);
                 try (FileOutputStream fos = new FileOutputStream(dest)) {
                     byte[] buf = new byte[8192];
-                    int remaining = contentLength;
+                    long remaining = contentLength;
                     while (remaining > 0) {
-                        int n = rawIn.read(buf, 0, Math.min(buf.length, remaining));
+                        int toRead = (int) Math.min(buf.length, remaining);
+                        int n = rawIn.read(buf, 0, toRead);
                         if (n == -1) break;
                         fos.write(buf, 0, n);
                         remaining -= n;
@@ -184,7 +195,9 @@ public final class TvLanServer {
             "<p>选择视频 (.mp4/.mkv)、外挂字幕 (.srt/.ass) 或电脑导出的 <b>.100ls.json</b> 推送至电视大屏</p>" +
             "<input type='file' id='f' multiple/><button onclick='send()'>立即推送至电视</button><div id='msg'></div></div>" +
             "<script>async function send(){const files=document.getElementById('f').files;const m=document.getElementById('msg');" +
+            "const pin=new URLSearchParams(location.search).get('pin')||'';" +
             "if(!files.length)return;m.textContent='传输中...';" +
-            "for(const f of files){await fetch('/upload',{method:'POST',headers:{'X-File-Name':encodeURIComponent(f.name)},body:f});}" +
+            "for(const f of files){const r=await fetch('/upload',{method:'POST',headers:{'X-File-Name':encodeURIComponent(f.name),'X-Pin':pin},body:f});" +
+            "if(!r.ok){m.textContent='校验失败或上传出错';return;}}" +
             "m.textContent='推送成功！电视端已自动挂载加载。';}</script></body></html>";
 }

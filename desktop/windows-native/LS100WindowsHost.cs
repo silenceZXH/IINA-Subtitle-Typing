@@ -460,10 +460,15 @@ namespace LS100Windows
             Thread serverThread = new(() => ServeLoop(listener, store, uiDir)) { IsBackground = true };
             serverThread.Start();
 
-            LaunchAppWindow(url);
-
-            // 保持后台宿主驻留直至用户退出
-            Thread.Sleep(Timeout.Infinite);
+            using var appProc = LaunchAppWindow(url);
+            if (appProc != null)
+            {
+                appProc.WaitForExit();
+            }
+            else
+            {
+                Thread.Sleep(Timeout.Infinite);
+            }
             return 0;
         }
 
@@ -516,8 +521,13 @@ namespace LS100Windows
             return 0;
         }
 
-        private static void LaunchAppWindow(string url)
+        private static Process? LaunchAppWindow(string url)
         {
+            string userDataDir = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "100LS",
+                "EdgeAppProfile"
+            );
             string[] edgeCandidates =
             {
                 Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86), @"Microsoft\Edge\Application\msedge.exe"),
@@ -527,16 +537,15 @@ namespace LS100Windows
             {
                 if (!string.IsNullOrEmpty(edge) && File.Exists(edge))
                 {
-                    Process.Start(new ProcessStartInfo
+                    return Process.Start(new ProcessStartInfo
                     {
                         FileName = edge,
-                        Arguments = $"--app={url} --window-size=1360,860",
+                        Arguments = $"--app={url} --window-size=1360,860 --user-data-dir=\"{userDataDir}\"",
                         UseShellExecute = false
                     });
-                    return;
                 }
             }
-            Process.Start(new ProcessStartInfo { FileName = url, UseShellExecute = true });
+            return Process.Start(new ProcessStartInfo { FileName = url, UseShellExecute = true });
         }
 
         private static void ServeLoop(TcpListener listener, LocalStore store, string uiDir)

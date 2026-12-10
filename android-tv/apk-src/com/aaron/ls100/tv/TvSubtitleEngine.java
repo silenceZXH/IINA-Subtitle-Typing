@@ -278,22 +278,32 @@ public final class TvSubtitleEngine {
         return out;
     }
 
-    /** 纯正则/轻量状态解析 .100ls.json（零第三方依赖，JVM 与 Android 均直接可跑） */
+    /** 平衡括号状态机解析 .100ls.json（正确处理嵌套 vocabulary 数组与转义字符，零第三方依赖） */
     public static ParsedPackage parse100lsJsonLite(String json) {
         ParsedPackage pkg = new ParsedPackage();
         pkg.mediaHash = extractJsonString(json, "media_hash", "imported_hash");
         pkg.fileName = extractJsonString(json, "file_name", "Imported.100ls.mp4");
         pkg.timelineOffsetMs = extractJsonDouble(json, "timeline_offset_ms", 0.0);
 
-        Pattern scenePat = Pattern.compile("\"scene_index\"\\s*:\\s*(\\d+)[\\s\\S]*?\"chunks\"\\s*:\\s*\\[([\\s\\S]*?)\\]\\s*\\}");
-        Pattern chunkPat = Pattern.compile("\\{([^{}]*\"chunk_index\"[^{}]*)\\}");
-        Matcher sm = scenePat.matcher(json);
-        while (sm.find()) {
-            int sIdx = Integer.parseInt(sm.group(1));
-            String chunksBody = sm.group(2);
-            Matcher cm = chunkPat.matcher(chunksBody);
-            while (cm.find()) {
-                String obj = cm.group(1);
+        int scenesKeyIdx = json.indexOf("\"scenes\"");
+        if (scenesKeyIdx < 0) return pkg;
+        int scenesArrStart = json.indexOf('[', scenesKeyIdx);
+        if (scenesArrStart < 0) return pkg;
+        int scenesArrEnd = findMatchingBracket(json, scenesArrStart, '[', ']');
+        if (scenesArrEnd < 0) return pkg;
+
+        String scenesBody = json.substring(scenesArrStart + 1, scenesArrEnd);
+        for (String sceneObj : splitTopLevelObjects(scenesBody)) {
+            int sIdx = (int) extractJsonDouble(sceneObj, "scene_index", 1);
+            int chunksKey = sceneObj.indexOf("\"chunks\"");
+            if (chunksKey < 0) continue;
+            int chunksArrStart = sceneObj.indexOf('[', chunksKey);
+            if (chunksArrStart < 0) continue;
+            int chunksArrEnd = findMatchingBracket(sceneObj, chunksArrStart, '[', ']');
+            if (chunksArrEnd < 0) continue;
+
+            String chunksBody = sceneObj.substring(chunksArrStart + 1, chunksArrEnd);
+            for (String obj : splitTopLevelObjects(chunksBody)) {
                 DraftChunk d = new DraftChunk();
                 d.sceneIndex = sIdx;
                 d.chunkIndex = (int) extractJsonDouble(obj, "chunk_index", pkg.chunks.size() + 1);
@@ -307,6 +317,40 @@ public final class TvSubtitleEngine {
             }
         }
         return pkg;
+    }
+
+    private static int findMatchingBracket(String s, int openIdx, char openCh, char closeCh) {
+        int depth = 0;
+        boolean inStr = false;
+        for (int i = openIdx; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (inStr) {
+                if (c == '\\') { i++; continue; }
+                if (c == '"') inStr = false;
+            } else {
+                if (c == '"') inStr = true;
+                else if (c == openCh) depth++;
+                else if (c == closeCh) {
+                    depth--;
+                    if (depth == 0) return i;
+                }
+            }
+        }
+        return -1;
+    }
+
+    private static List<String> splitTopLevelObjects(String body) {
+        List<String> out = new ArrayList<>();
+        int i = 0;
+        while (i < body.length()) {
+            int start = body.indexOf('{', i);
+            if (start < 0) break;
+            int end = findMatchingBracket(body, start, '{', '}');
+            if (end < 0) break;
+            out.add(body.substring(start, end + 1));
+            i = end + 1;
+        }
+        return out;
     }
 
     private static String extractJsonString(String src, String key, String def) {
