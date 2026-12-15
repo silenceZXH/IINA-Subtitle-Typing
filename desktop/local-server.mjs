@@ -278,6 +278,59 @@ export function createSqliteStore(dbFilePath) {
       }
       return false;
     },
+    listAllVocab() {
+      const rows = db
+        .prepare(
+          `SELECT v.id, v.chunk_id, c.media_hash, m.file_name, v.word, v.phonetic, v.definition,
+                  COALESCE(v.context_sentence, c.en_text) AS context_sentence, v.created_at
+           FROM vocabulary_notes v
+           JOIN subtitle_chunks c ON c.id = v.chunk_id
+           JOIN media_records m ON m.media_hash = c.media_hash
+           ORDER BY v.created_at DESC, v.id DESC
+           LIMIT 500`
+        )
+        .all();
+      return rows.map((r) => ({
+        id: Number(r.id),
+        chunkId: Number(r.chunk_id),
+        mediaHash: r.media_hash,
+        fileName: r.file_name,
+        word: r.word,
+        phonetic: r.phonetic || "",
+        definition: r.definition || "",
+        contextSentence: r.context_sentence || "",
+        createdAt: Number(r.created_at),
+      }));
+    },
+    listRecentSessions() {
+      const rows = db
+        .prepare(
+          `SELECT m.media_hash, m.file_name, m.current_stage, m.updated_at,
+                  (SELECT COUNT(1) FROM subtitle_chunks c WHERE c.media_hash = m.media_hash) AS total_chunks,
+                  (SELECT COUNT(1) FROM subtitle_chunks c JOIN sentence_stats s ON s.chunk_id = c.id WHERE c.media_hash = m.media_hash AND s.is_mastered = 1) AS mastered_count,
+                  (SELECT COUNT(1) FROM subtitle_chunks c JOIN sentence_stats s ON s.chunk_id = c.id WHERE c.media_hash = m.media_hash AND s.is_flagged_hard = 1) AS weak_count,
+                  (SELECT COUNT(1) FROM vocabulary_notes v JOIN subtitle_chunks c ON c.id = v.chunk_id WHERE c.media_hash = m.media_hash) AS vocab_count
+           FROM media_records m
+           WHERE (SELECT COUNT(1) FROM subtitle_chunks c WHERE c.media_hash = m.media_hash) > 0
+           ORDER BY m.updated_at DESC
+           LIMIT 30`
+        )
+        .all();
+      return rows.map((r) => ({
+        mediaHash: r.media_hash,
+        fileName: r.file_name,
+        currentStage: Number(r.current_stage),
+        updatedAt: Number(r.updated_at),
+        totalChunks: Number(r.total_chunks),
+        masteredCount: Number(r.mastered_count),
+        weakCount: Number(r.weak_count),
+        vocabCount: Number(r.vocab_count),
+      }));
+    },
+    deleteSession(mediaHash) {
+      const res = db.prepare("DELETE FROM media_records WHERE media_hash = ?").run(mediaHash);
+      return res.changes > 0;
+    },
   };
 }
 
@@ -419,19 +472,68 @@ export function startLocalStudioServer({ port = 10015, dbPath } = {}) {
           let definition = "";
           let phonetic = "";
           if (word) {
-            try {
-              const yd = await fetch(
-                `https://dict.youdao.com/suggest?num=1&doctype=json&q=${encodeURIComponent(word)}`,
-                { signal: AbortSignal.timeout(2500) }
-              );
-              if (yd.ok) {
-                const j = await yd.json();
-                definition = j?.data?.entries?.[0]?.explain || "";
-              }
-            } catch (_) {}
+            await Promise.all([
+              (async () => {
+                try {
+                  const yd = await fetch(
+                    `https://dict.youdao.com/suggest?num=1&doctype=json&q=${encodeURIComponent(word)}`,
+                    { signal: AbortSignal.timeout(2500) }
+                  );
+                  if (yd.ok) {
+                    const j = await yd.json();
+                    definition = j?.data?.entries?.[0]?.explain || "";
+                  }
+                } catch (_) {}
+              })(),
+              (async () => {
+                try {
+                  const dr = await fetch(
+                    `https://api.dictionaryapi.dev/api/v2/entries/en/${encodeURIComponent(word)}`,
+                    { signal: AbortSignal.timeout(2500) }
+                  );
+                  if (dr.ok) {
+                    const arr = await dr.json();
+                    const first = Array.isArray(arr) ? arr[0] : null;
+                    const p = first?.phonetic || first?.phonetics?.find((x) => x.text)?.text || "";
+                    phonetic = p.replace(/^\/|\/$/g, "");
+                  }
+                } catch (_) {}
+              })(),
+            ]);
           }
           res.writeHead(200, { "Content-Type": "application/json" });
           res.end(JSON.stringify({ word, phonetic, definition }));
+          return;
+        }
+
+        if (url.pathname === "/api/all-vocab") {
+          res.writeHead(200, { "Content-Type": "application/json" });
+          res.end(JSON.stringify(store.listAllVocab()));
+          return;
+        }
+
+        if (url.pathname === "/api/recent-sessions") {
+          res.writeHead(200, { "Content-Type": "application/json" });
+          res.end(JSON.stringify(store.listRecentSessions()));
+          return;
+        }
+
+        if (url.pathname === "/api/get-session") {
+          const session = store.getSession(payload.mediaHash);
+          if (!session) {
+            res.writeHead(404, { "Content-Type": "application/json" });
+            res.end(JSON.stringify({ error: "not found" }));
+            return;
+          }
+          res.writeHead(200, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ sourceTag: "sqlite:history", ...session }));
+          return;
+        }
+
+        if (url.pathname === "/api/delete-session") {
+          const ok = store.deleteSession(payload.mediaHash);
+          res.writeHead(200, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ ok }));
           return;
         }
 

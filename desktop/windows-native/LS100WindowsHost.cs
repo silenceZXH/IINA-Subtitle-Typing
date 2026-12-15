@@ -341,11 +341,11 @@ namespace LS100Windows
             File.WriteAllText(_dbFile, JsonSerializer.Serialize(_data, new JsonSerializerOptions { WriteIndented = true }));
         }
 
-        public SessionData LoadOrParse(string fileName, string subRaw, string extHint, long fileSize)
+        public SessionData LoadOrParse(string fileName, string subRaw, string extHint, long fileSize, string? mediaHashOverride = null)
         {
             lock (_lock)
             {
-                string hash = Engine.ComputeStringHash($"{fileName}:{subRaw}");
+                string hash = !string.IsNullOrWhiteSpace(mediaHashOverride) ? mediaHashOverride : Engine.ComputeStringHash($"{fileName}:{subRaw}");
                 if (_data.Sessions.TryGetValue(hash, out var existing) && existing.Chunks.Count > 0)
                     return existing;
 
@@ -468,6 +468,181 @@ namespace LS100Windows
                 return false;
             }
         }
+
+        public SessionData Import100lsPackage(string packageJson)
+        {
+            lock (_lock)
+            {
+                using var doc = JsonDocument.Parse(packageJson);
+                var root = doc.RootElement;
+                var meta = root.GetProperty("meta");
+                string hash = meta.GetProperty("media_hash").GetString() ?? "";
+                string fileName = meta.TryGetProperty("file_name", out var fnEl) ? (fnEl.GetString() ?? "Imported.mp4") : "Imported.mp4";
+                double offsetMs = meta.TryGetProperty("timeline_offset_ms", out var offEl) ? offEl.GetDouble() : 0;
+                int stage = 4;
+                if (root.TryGetProperty("training_state", out var tsEl) && tsEl.TryGetProperty("current_stage", out var stEl))
+                {
+                    stage = stEl.GetInt32();
+                }
+
+                if (_data.Sessions.TryGetValue(hash, out var existing) && existing.Chunks.Count > 0)
+                {
+                    existing.Media.CurrentStage = stage;
+                    existing.Media.TimelineOffsetMs = offsetMs;
+                    existing.Media.UpdatedAt = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+                    Flush();
+                    return existing;
+                }
+
+                var chunks = new List<ChunkRecord>();
+                if (root.TryGetProperty("scenes", out var scenesEl))
+                {
+                    foreach (var sc in scenesEl.EnumerateArray())
+                    {
+                        int scIdx = sc.TryGetProperty("scene_index", out var si) ? si.GetInt32() : 1;
+                        if (!sc.TryGetProperty("chunks", out var chArr)) continue;
+                        foreach (var ch in chArr.EnumerateArray())
+                        {
+                            long cid = _data.NextChunkId++;
+                            long st = ch.TryGetProperty("start_ms", out var sm) ? sm.GetInt64() : 0;
+                            long et = ch.TryGetProperty("end_ms", out var em) ? em.GetInt64() : 0;
+                            string en = ch.TryGetProperty("en", out var enEl) ? (enEl.GetString() ?? "") : "";
+                            string? cn = ch.TryGetProperty("cn", out var cnEl) && cnEl.ValueKind != JsonValueKind.Null ? cnEl.GetString() : null;
+                            bool hard = ch.TryGetProperty("is_flagged_hard", out var hEl) && hEl.GetBoolean();
+                            int backspaces = ch.TryGetProperty("backspace_count", out var bEl) ? bEl.GetInt32() : 0;
+
+                            var vocabs = new List<VocabEntry>();
+                            if (ch.TryGetProperty("vocabulary", out var vArr) && vArr.ValueKind == JsonValueKind.Array)
+                            {
+                                foreach (var v in vArr.EnumerateArray())
+                                {
+                                    string w = v.TryGetProperty("word", out var wEl) ? (wEl.GetString() ?? "") : "";
+                                    if (string.IsNullOrEmpty(w)) continue;
+                                    vocabs.Add(new VocabEntry
+                                    {
+                                        Id = _data.NextVocabId++,
+                                        ChunkId = cid,
+                                        Word = w,
+                                        Phonetic = v.TryGetProperty("phonetic", out var pEl) && pEl.ValueKind != JsonValueKind.Null ? pEl.GetString() : null,
+                                        Definition = v.TryGetProperty("definition", out var dEl) && dEl.ValueKind != JsonValueKind.Null ? dEl.GetString() : null,
+                                        ContextSentence = en
+                                    });
+                                }
+                            }
+
+                            chunks.Add(new ChunkRecord
+                            {
+                                Id = cid,
+                                MediaHash = hash,
+                                SceneIndex = scIdx,
+                                ChunkIndex = ch.TryGetProperty("chunk_index", out var ciEl) ? ciEl.GetInt32() : (chunks.Count + 1),
+                                StartTimeMs = st,
+                                EndTimeMs = et,
+                                PlayStartMs = Math.Max(0, st - 400),
+                                PlayEndMs = et + 600,
+                                EnText = en,
+                                CnText = cn,
+                                BackspaceCount = backspaces,
+                                IsFlaggedHard = hard,
+                                Vocabulary = vocabs
+                            });
+                        }
+                    }
+                }
+
+                var session = new SessionData
+                {
+                    Media = new MediaMeta
+                    {
+                        MediaHash = hash,
+                        FileName = fileName,
+                        FileSize = chunks.Count,
+                        DurationMs = chunks.Count > 0 ? chunks[^1].EndTimeMs : 0,
+                        TimelineOffsetMs = offsetMs,
+                        CurrentStage = stage,
+                        UpdatedAt = DateTimeOffset.UtcNow.ToUnixTimeSeconds()
+                    },
+                    Chunks = chunks
+                };
+                _data.Sessions[hash] = session;
+                Flush();
+                return session;
+            }
+        }
+
+        public List<object> ListAllVocab()
+        {
+            lock (_lock)
+            {
+                var list = new List<object>();
+                foreach (var s in _data.Sessions.Values.OrderByDescending(x => x.Media.UpdatedAt))
+                {
+                    foreach (var c in s.Chunks)
+                    {
+                        foreach (var v in c.Vocabulary)
+                        {
+                            list.Add(new
+                            {
+                                id = v.Id,
+                                chunkId = c.Id,
+                                mediaHash = s.Media.MediaHash,
+                                fileName = s.Media.FileName,
+                                word = v.Word,
+                                phonetic = v.Phonetic ?? "",
+                                definition = v.Definition ?? "",
+                                contextSentence = v.ContextSentence ?? c.EnText,
+                                createdAt = s.Media.UpdatedAt
+                            });
+                        }
+                    }
+                }
+                return list;
+            }
+        }
+
+        public List<object> ListRecentSessions()
+        {
+            lock (_lock)
+            {
+                return _data.Sessions.Values
+                    .Where(s => s.Chunks.Count > 0)
+                    .OrderByDescending(s => s.Media.UpdatedAt)
+                    .Take(30)
+                    .Select(s => (object)new
+                    {
+                        mediaHash = s.Media.MediaHash,
+                        fileName = s.Media.FileName,
+                        currentStage = s.Media.CurrentStage,
+                        updatedAt = s.Media.UpdatedAt,
+                        totalChunks = s.Chunks.Count,
+                        masteredCount = s.Chunks.Count(c => c.IsMastered),
+                        weakCount = s.Chunks.Count(c => c.IsFlaggedHard),
+                        vocabCount = s.Chunks.Sum(c => c.Vocabulary.Count)
+                    })
+                    .ToList();
+            }
+        }
+
+        public SessionData? GetSession(string mediaHash)
+        {
+            lock (_lock)
+            {
+                return _data.Sessions.TryGetValue(mediaHash, out var s) && s.Chunks.Count > 0 ? s : null;
+            }
+        }
+
+        public bool DeleteSession(string mediaHash)
+        {
+            lock (_lock)
+            {
+                if (_data.Sessions.Remove(mediaHash))
+                {
+                    Flush();
+                    return true;
+                }
+                return false;
+            }
+        }
     }
 
     public static class Program
@@ -542,7 +717,7 @@ namespace LS100Windows
             var session = store.LoadOrParse("Friends.S01E01.mkv", srt, "srt", srt.Length);
             if (session.Chunks.Count != 2 || !session.Chunks[0].IsMerged || session.Chunks[1].SceneIndex != 2)
             {
-                Console.Error.WriteLine("WIN_SELF_TEST_FAIL: DialogueChunker rule mismatch");
+                Console.Error.WriteLine("WIN_SELF_TEST_FAIL: ChunkRecorder rule mismatch");
                 return 1;
             }
             store.RecordPractice(session.Chunks[0].Id, 1, 3, true, null);
@@ -555,7 +730,7 @@ namespace LS100Windows
                 return 1;
             }
 
-            Console.WriteLine($"WINDOWS_EXE_E2E_OK: PE assembly + hash={hash} + DialogueChunker + WeakPoint persistence verified");
+            Console.WriteLine($"WINDOWS_EXE_E2E_OK: PE assembly + hash={hash} + ChunkRecorder + WeakPoint persistence verified");
             return 0;
         }
 
@@ -651,9 +826,20 @@ namespace LS100Windows
                     string sub = root.TryGetProperty("subtitleRaw", out var p2) ? p2.GetString() ?? "" : "";
                     string ext = root.TryGetProperty("extHint", out var p3) ? p3.GetString() ?? "srt" : "srt";
                     long sz = root.TryGetProperty("fileSize", out var p4) && p4.TryGetInt64(out long l) ? l : sub.Length;
-                    var s = store.LoadOrParse(fn, sub, ext, sz);
+                    string? mh = root.TryGetProperty("mediaHash", out var p5) && p5.ValueKind == JsonValueKind.String ? p5.GetString() : null;
+                    var s = store.LoadOrParse(fn, sub, ext, sz, mh);
                     WriteHttp(stream, "200 OK", "application/json; charset=utf-8",
                         Encoding.UTF8.GetBytes(JsonSerializer.Serialize(new { sourceTag = "win:" + ext, media = s.Media, chunks = s.Chunks })));
+                    return;
+                }
+                if (rawPath == "/api/import-100ls")
+                {
+                    string pkgJson = root.TryGetProperty("packageJson", out var pj)
+                        ? (pj.ValueKind == JsonValueKind.String ? (pj.GetString() ?? "{}") : pj.GetRawText())
+                        : "{}";
+                    var s = store.Import100lsPackage(pkgJson);
+                    WriteHttp(stream, "200 OK", "application/json; charset=utf-8",
+                        Encoding.UTF8.GetBytes(JsonSerializer.Serialize(new { sourceTag = "import:100ls.json", media = s.Media, chunks = s.Chunks })));
                     return;
                 }
                 if (rawPath == "/api/record-practice")
@@ -701,6 +887,7 @@ namespace LS100Windows
                 {
                     string w = root.TryGetProperty("word", out var wp) ? (wp.GetString() ?? "").Trim() : "";
                     string def = "";
+                    string phonetic = "";
                     try
                     {
                         using var hc = new HttpClient { Timeout = TimeSpan.FromSeconds(2.5) };
@@ -715,8 +902,66 @@ namespace LS100Windows
                         }
                     }
                     catch { }
+                    try
+                    {
+                        using var hc = new HttpClient { Timeout = TimeSpan.FromSeconds(2.5) };
+                        string dictJson = hc.GetStringAsync($"https://api.dictionaryapi.dev/api/v2/entries/en/{Uri.EscapeDataString(w)}").GetAwaiter().GetResult();
+                        using var dictDoc = JsonDocument.Parse(dictJson);
+                        if (dictDoc.RootElement.ValueKind == JsonValueKind.Array && dictDoc.RootElement.GetArrayLength() > 0)
+                        {
+                            var first = dictDoc.RootElement[0];
+                            if (first.TryGetProperty("phonetic", out var phEl) && phEl.ValueKind == JsonValueKind.String)
+                            {
+                                phonetic = (phEl.GetString() ?? "").Trim('/');
+                            }
+                            else if (first.TryGetProperty("phonetics", out var phArr) && phArr.ValueKind == JsonValueKind.Array)
+                            {
+                                foreach (var item in phArr.EnumerateArray())
+                                {
+                                    if (item.TryGetProperty("text", out var tEl) && tEl.ValueKind == JsonValueKind.String && !string.IsNullOrEmpty(tEl.GetString()))
+                                    {
+                                        phonetic = (tEl.GetString() ?? "").Trim('/');
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    catch { }
                     WriteHttp(stream, "200 OK", "application/json; charset=utf-8",
-                        Encoding.UTF8.GetBytes(JsonSerializer.Serialize(new { word = w, phonetic = "", definition = def })));
+                        Encoding.UTF8.GetBytes(JsonSerializer.Serialize(new { word = w, phonetic, definition = def })));
+                    return;
+                }
+                if (rawPath == "/api/all-vocab")
+                {
+                    WriteHttp(stream, "200 OK", "application/json; charset=utf-8",
+                        Encoding.UTF8.GetBytes(JsonSerializer.Serialize(store.ListAllVocab())));
+                    return;
+                }
+                if (rawPath == "/api/recent-sessions")
+                {
+                    WriteHttp(stream, "200 OK", "application/json; charset=utf-8",
+                        Encoding.UTF8.GetBytes(JsonSerializer.Serialize(store.ListRecentSessions())));
+                    return;
+                }
+                if (rawPath == "/api/get-session")
+                {
+                    string mh = root.TryGetProperty("mediaHash", out var mhp) ? (mhp.GetString() ?? "") : "";
+                    var s = store.GetSession(mh);
+                    if (s == null)
+                    {
+                        WriteHttp(stream, "404 Not Found", "application/json", Encoding.UTF8.GetBytes("{\"error\":\"not found\"}"));
+                        return;
+                    }
+                    WriteHttp(stream, "200 OK", "application/json; charset=utf-8",
+                        Encoding.UTF8.GetBytes(JsonSerializer.Serialize(new { sourceTag = "win:history", media = s.Media, chunks = s.Chunks })));
+                    return;
+                }
+                if (rawPath == "/api/delete-session")
+                {
+                    string mh = root.TryGetProperty("mediaHash", out var mhp) ? (mhp.GetString() ?? "") : "";
+                    bool ok = store.DeleteSession(mh);
+                    WriteHttp(stream, "200 OK", "application/json", Encoding.UTF8.GetBytes($"{{\"ok\":{(ok ? "true" : "false")}}}"));
                     return;
                 }
             }

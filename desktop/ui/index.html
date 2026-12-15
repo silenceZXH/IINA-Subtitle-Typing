@@ -41,6 +41,7 @@
       </nav>
 
       <div class="top-actions">
+        <button class="btn ghost" id="history-btn" title="查看最近学习记录并一键续练">最近学习</button>
         <button class="btn ghost" id="open-media-btn">载入视频/字幕</button>
         <input type="file" id="file-picker" multiple accept=".mp4,.mkv,.webm,.mov,.mp3,.wav,.srt,.ass,.ssa,.vtt,.json" hidden />
         <button class="btn accent" id="demo-btn">载入演示场景</button>
@@ -194,6 +195,21 @@
         </div>
       </section>
     </main>
+  </div>
+
+  <div class="history-modal hidden" id="history-modal">
+    <div class="history-panel">
+      <div class="history-header">
+        <div>
+          <div class="history-title">最近学习记录</div>
+          <div class="history-sub">点击任意记录即可恢复上次阶段、对话块位置与生词薄弱标记</div>
+        </div>
+        <button class="btn mini ghost" id="history-close-btn">关闭</button>
+      </div>
+      <div class="history-list" id="history-list">
+        <div class="empty-hint">暂无学习记录</div>
+      </div>
+    </div>
   </div>
 
   <div class="toast-container" id="toast-container"></div>

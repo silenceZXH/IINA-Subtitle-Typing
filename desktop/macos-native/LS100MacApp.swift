@@ -83,6 +83,7 @@ final class NativeSqliteStore {
                 timeline_offset_ms REAL DEFAULT 0.0,
                 current_stage INTEGER DEFAULT 4,
                 last_played_chunk_id INTEGER,
+                local_path TEXT,
                 created_at INTEGER NOT NULL,
                 updated_at INTEGER NOT NULL
             );
@@ -121,6 +122,7 @@ final class NativeSqliteStore {
             CREATE INDEX IF NOT EXISTS idx_chunks_media ON subtitle_chunks(media_hash, scene_index);
             CREATE INDEX IF NOT EXISTS idx_stats_weak ON sentence_stats(is_flagged_hard, is_mastered);
         """)
+        try? exec("ALTER TABLE media_records ADD COLUMN local_path TEXT;")
     }
 
     deinit {
@@ -141,7 +143,7 @@ final class NativeSqliteStore {
         defer { lock.unlock() }
 
         var stmt: OpaquePointer?
-        let mSql = "SELECT media_hash, file_name, file_size, duration_ms, timeline_offset_ms, current_stage, last_played_chunk_id FROM media_records WHERE media_hash = ?1"
+        let mSql = "SELECT media_hash, file_name, file_size, duration_ms, timeline_offset_ms, current_stage, last_played_chunk_id, local_path FROM media_records WHERE media_hash = ?1"
         guard sqlite3_prepare_v2(db, mSql, -1, &stmt, nil) == SQLITE_OK else { return nil }
         defer { sqlite3_finalize(stmt) }
         sqlite3_bind_text(stmt, 1, mediaHash, -1, SQLITE_TRANSIENT)
@@ -154,6 +156,7 @@ final class NativeSqliteStore {
         let offsetMs = sqlite3_column_double(stmt, 4)
         let stage = sqlite3_column_int(stmt, 5)
         let lastChunk: Any = sqlite3_column_type(stmt, 6) == SQLITE_NULL ? NSNull() : sqlite3_column_int64(stmt, 6)
+        let localPath: Any = sqlite3_column_type(stmt, 7) == SQLITE_NULL ? NSNull() : String(cString: sqlite3_column_text(stmt, 7))
 
         var cStmt: OpaquePointer?
         let cSql = """
@@ -205,6 +208,7 @@ final class NativeSqliteStore {
                 "timeline_offset_ms": offsetMs,
                 "current_stage": stage,
                 "last_played_chunk_id": lastChunk,
+                "local_path": localPath,
                 "updated_at": Int64(Date().timeIntervalSince1970),
             ],
             "chunks": chunks,
@@ -293,11 +297,33 @@ final class NativeSqliteStore {
                     sqlite3_finalize(cStmt)
 
                     let rowId = sqlite3_last_insert_rowid(db)
+                    let isHard = ((c["isFlaggedHard"] as? Bool) ?? false) ? 1 : 0
                     var sStmt: OpaquePointer?
-                    sqlite3_prepare_v2(db, "INSERT INTO sentence_stats (chunk_id) VALUES (?1)", -1, &sStmt, nil)
+                    sqlite3_prepare_v2(db, "INSERT INTO sentence_stats (chunk_id, is_flagged_hard) VALUES (?1, ?2)", -1, &sStmt, nil)
                     sqlite3_bind_int64(sStmt, 1, rowId)
+                    sqlite3_bind_int(sStmt, 2, Int32(isHard))
                     sqlite3_step(sStmt)
                     sqlite3_finalize(sStmt)
+
+                    if let vocabList = c["vocabulary"] as? [[String: Any]] {
+                        let nowVocab = Int64(Date().timeIntervalSince1970)
+                        for v in vocabList {
+                            guard let word = v["word"] as? String, !word.isEmpty else { continue }
+                            var vStmt: OpaquePointer?
+                            sqlite3_prepare_v2(db, """
+                                INSERT INTO vocabulary_notes (chunk_id, word, phonetic, definition, context_sentence, created_at)
+                                VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                            """, -1, &vStmt, nil)
+                            sqlite3_bind_int64(vStmt, 1, rowId)
+                            sqlite3_bind_text(vStmt, 2, word, -1, SQLITE_TRANSIENT)
+                            if let p = v["phonetic"] as? String { sqlite3_bind_text(vStmt, 3, p, -1, SQLITE_TRANSIENT) } else { sqlite3_bind_null(vStmt, 3) }
+                            if let d = v["definition"] as? String { sqlite3_bind_text(vStmt, 4, d, -1, SQLITE_TRANSIENT) } else { sqlite3_bind_null(vStmt, 4) }
+                            sqlite3_bind_text(vStmt, 5, en, -1, SQLITE_TRANSIENT)
+                            sqlite3_bind_int64(vStmt, 6, nowVocab)
+                            sqlite3_step(vStmt)
+                            sqlite3_finalize(vStmt)
+                        }
+                    }
                 }
             }
             try exec("COMMIT;")
@@ -445,6 +471,100 @@ final class NativeSqliteStore {
             sqlite3_finalize(stmt)
             return sqlite3_changes(db) > 0
         }
+        return false
+    }
+
+    func saveLocalPath(mediaHash: String, path: String) {
+        lock.lock()
+        defer { lock.unlock() }
+        var stmt: OpaquePointer?
+        if sqlite3_prepare_v2(db, "UPDATE media_records SET local_path = ?1 WHERE media_hash = ?2", -1, &stmt, nil) == SQLITE_OK {
+            sqlite3_bind_text(stmt, 1, path, -1, SQLITE_TRANSIENT)
+            sqlite3_bind_text(stmt, 2, mediaHash, -1, SQLITE_TRANSIENT)
+            sqlite3_step(stmt)
+        }
+        sqlite3_finalize(stmt)
+    }
+
+    func listAllVocab() -> [[String: Any]] {
+        lock.lock()
+        defer { lock.unlock() }
+        var stmt: OpaquePointer?
+        let sql = """
+            SELECT v.id, v.chunk_id, c.media_hash, m.file_name, v.word, v.phonetic, v.definition,
+                   COALESCE(v.context_sentence, c.en_text), v.created_at
+            FROM vocabulary_notes v
+            JOIN subtitle_chunks c ON c.id = v.chunk_id
+            JOIN media_records m ON m.media_hash = c.media_hash
+            ORDER BY v.created_at DESC, v.id DESC
+            LIMIT 500
+        """
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else { return [] }
+        defer { sqlite3_finalize(stmt) }
+        var list: [[String: Any]] = []
+        while sqlite3_step(stmt) == SQLITE_ROW {
+            list.append([
+                "id": sqlite3_column_int64(stmt, 0),
+                "chunkId": sqlite3_column_int64(stmt, 1),
+                "mediaHash": String(cString: sqlite3_column_text(stmt, 2)),
+                "fileName": String(cString: sqlite3_column_text(stmt, 3)),
+                "word": String(cString: sqlite3_column_text(stmt, 4)),
+                "phonetic": sqlite3_column_type(stmt, 5) == SQLITE_NULL ? "" : String(cString: sqlite3_column_text(stmt, 5)),
+                "definition": sqlite3_column_type(stmt, 6) == SQLITE_NULL ? "" : String(cString: sqlite3_column_text(stmt, 6)),
+                "contextSentence": sqlite3_column_type(stmt, 7) == SQLITE_NULL ? "" : String(cString: sqlite3_column_text(stmt, 7)),
+                "createdAt": sqlite3_column_int64(stmt, 8),
+            ])
+        }
+        return list
+    }
+
+    func listRecentSessions() -> [[String: Any]] {
+        lock.lock()
+        defer { lock.unlock() }
+        var stmt: OpaquePointer?
+        let sql = """
+            SELECT m.media_hash, m.file_name, m.current_stage, m.updated_at, m.local_path,
+                   (SELECT COUNT(1) FROM subtitle_chunks c WHERE c.media_hash = m.media_hash) AS total_chunks,
+                   (SELECT COUNT(1) FROM subtitle_chunks c JOIN sentence_stats s ON s.chunk_id = c.id WHERE c.media_hash = m.media_hash AND s.is_mastered = 1) AS mastered_count,
+                   (SELECT COUNT(1) FROM subtitle_chunks c JOIN sentence_stats s ON s.chunk_id = c.id WHERE c.media_hash = m.media_hash AND s.is_flagged_hard = 1) AS weak_count,
+                   (SELECT COUNT(1) FROM vocabulary_notes v JOIN subtitle_chunks c ON c.id = v.chunk_id WHERE c.media_hash = m.media_hash) AS vocab_count
+            FROM media_records m
+            WHERE (SELECT COUNT(1) FROM subtitle_chunks c WHERE c.media_hash = m.media_hash) > 0
+            ORDER BY m.updated_at DESC
+            LIMIT 30
+        """
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else { return [] }
+        defer { sqlite3_finalize(stmt) }
+        var list: [[String: Any]] = []
+        while sqlite3_step(stmt) == SQLITE_ROW {
+            let localPath: Any = sqlite3_column_type(stmt, 4) == SQLITE_NULL ? NSNull() : String(cString: sqlite3_column_text(stmt, 4))
+            list.append([
+                "mediaHash": String(cString: sqlite3_column_text(stmt, 0)),
+                "fileName": String(cString: sqlite3_column_text(stmt, 1)),
+                "currentStage": sqlite3_column_int(stmt, 2),
+                "updatedAt": sqlite3_column_int64(stmt, 3),
+                "localPath": localPath,
+                "totalChunks": sqlite3_column_int(stmt, 5),
+                "masteredCount": sqlite3_column_int(stmt, 6),
+                "weakCount": sqlite3_column_int(stmt, 7),
+                "vocabCount": sqlite3_column_int(stmt, 8),
+            ])
+        }
+        return list
+    }
+
+    func deleteSession(mediaHash: String) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        var stmt: OpaquePointer?
+        if sqlite3_prepare_v2(db, "DELETE FROM media_records WHERE media_hash = ?1", -1, &stmt, nil) == SQLITE_OK {
+            sqlite3_bind_text(stmt, 1, mediaHash, -1, SQLITE_TRANSIENT)
+            sqlite3_step(stmt)
+            let changed = sqlite3_changes(db) > 0
+            sqlite3_finalize(stmt)
+            return changed
+        }
+        sqlite3_finalize(stmt)
         return false
     }
 }
@@ -697,7 +817,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
             panel.allowsMultipleSelection = true
             panel.canChooseDirectories = false
             panel.canChooseFiles = true
-            panel.message = "选择视频文件（.mkv / .mp4 / .mov）或配套外挂字幕（.srt / .ass）"
+            panel.message = "选择视频文件（.mkv/.mp4/.mov）、外挂字幕（.srt/.ass/.vtt）或 .100ls.json 同步包"
             if panel.runModal() == .OK {
                 replyToJs(id: reqId, ok: true, payload: panel.urls.map(\.path))
             } else {
@@ -723,7 +843,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
                 let durationMs = (args["durationMs"] as? NSNumber)?.int64Value ?? 0
                 let sourceTag = (args["sourceTag"] as? String) ?? "embedded:avhelper"
                 let chunks = (args["chunks"] as? [[String: Any]]) ?? []
+                let localPath = args["localPath"] as? String
                 try store.upsertParsedChunks(mediaHash: hash, fileName: fileName, fileSize: fileSize, durationOverrideMs: durationMs, chunks: chunks)
+                if let lp = localPath, !lp.isEmpty {
+                    store.saveLocalPath(mediaHash: hash, path: lp)
+                }
+                if let stage = (args["stage"] as? NSNumber)?.int32Value {
+                    let offsetMs = (args["timelineOffsetMs"] as? NSNumber)?.doubleValue ?? 0.0
+                    store.saveProgress(mediaHash: hash, stage: stage, lastChunkId: nil, offsetMs: offsetMs)
+                }
                 guard let session = store.getSession(mediaHash: hash, sourceTag: sourceTag) else {
                     throw NSError(domain: "LS100", code: 10, userInfo: [NSLocalizedDescriptionKey: "保存分幕会话失败"])
                 }
@@ -800,6 +928,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
                     replyToJs(id: reqId, ok: true, payload: cached)
                 } else {
                     let preChunks = (args["precomputedChunks"] as? [[String: Any]]) ?? []
+                    if preChunks.isEmpty {
+                        throw NSError(domain: "LS100", code: 3, userInfo: [NSLocalizedDescriptionKey: "未解析出有效对白"])
+                    }
                     try store.upsertParsedChunks(mediaHash: hash, fileName: fileName, fileSize: fileSize, chunks: preChunks)
                     guard let fresh = store.getSession(mediaHash: hash, sourceTag: "native:\(extHint)") else {
                         throw NSError(domain: "LS100", code: 3, userInfo: [NSLocalizedDescriptionKey: "未解析出有效对白"])
@@ -852,6 +983,38 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
                 let res = self.lookupWordTranslation(word: rawWord)
                 DispatchQueue.main.async { self.replyToJs(id: reqId, ok: true, payload: res) }
             }
+
+        case "list_all_vocab":
+            replyToJs(id: reqId, ok: true, payload: store.listAllVocab())
+
+        case "list_recent_sessions":
+            replyToJs(id: reqId, ok: true, payload: store.listRecentSessions())
+
+        case "get_session":
+            let hash = (args["mediaHash"] as? String) ?? ""
+            if let session = store.getSession(mediaHash: hash, sourceTag: "sqlite:history") {
+                var playablePath = ""
+                if let media = session["media"] as? [String: Any],
+                   let lp = media["local_path"] as? String,
+                   !lp.isEmpty {
+                    let cachedMp4 = cacheDir.appendingPathComponent("\(hash).mp4").path
+                    if FileManager.default.fileExists(atPath: cachedMp4) {
+                        playablePath = cachedMp4
+                    } else if FileManager.default.fileExists(atPath: lp) {
+                        let ext = URL(fileURLWithPath: lp).pathExtension.lowercased()
+                        if ["mp4", "mov", "m4v", "mp3", "m4a", "wav"].contains(ext) {
+                            playablePath = lp
+                        }
+                    }
+                }
+                replyToJs(id: reqId, ok: true, payload: ["session": session, "playablePath": playablePath])
+            } else {
+                replyToJs(id: reqId, ok: false, payload: "未找到该历史会话记录")
+            }
+
+        case "delete_session":
+            let hash = (args["mediaHash"] as? String) ?? ""
+            replyToJs(id: reqId, ok: true, payload: ["ok": store.deleteSession(mediaHash: hash)])
 
         default:
             replyToJs(id: reqId, ok: true, payload: ["ok": true])
@@ -921,22 +1084,79 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         return nil
     }
 
+    private func readTextFileAutoEncoding(path: String) -> String? {
+        guard let data = try? Data(contentsOf: URL(fileURLWithPath: path)), !data.isEmpty else { return nil }
+        if let utf8 = String(data: data, encoding: .utf8) { return utf8 }
+        if let utf16 = String(data: data, encoding: .utf16) { return utf16 }
+        if let utf16le = String(data: data, encoding: .utf16LittleEndian) { return utf16le }
+        if let utf16be = String(data: data, encoding: .utf16BigEndian) { return utf16be }
+        let gbEnc = String.Encoding(rawValue: CFStringConvertEncodingToNSStringEncoding(CFStringEncoding(CFStringEncodings.GB_18030_2000.rawValue)))
+        if let gb = String(data: data, encoding: gbEnc) { return gb }
+        return String(data: data, encoding: .isoLatin1)
+    }
+
     private func handleNativeMediaImport(paths: [String]) throws -> [String: Any] {
         var videoPath: String?
         var subPath: String?
+        var pkgPath: String?
         for p in paths {
+            let lower = p.lowercased()
             let ext = URL(fileURLWithPath: p).pathExtension.lowercased()
-            if ["mp4", "mkv", "mov", "webm", "m4v", "avi", "ts", "mp3", "m4a", "wav"].contains(ext) {
+            if lower.hasSuffix(".100ls.json") || ext == "json" {
+                pkgPath = p
+            } else if ["mp4", "mkv", "mov", "webm", "m4v", "avi", "ts", "mp3", "m4a", "wav"].contains(ext) {
                 videoPath = p
             } else if ["srt", "ass", "ssa", "vtt"].contains(ext) {
                 subPath = p
             }
         }
+
+        if let pPath = pkgPath {
+            guard let rawJson = readTextFileAutoEncoding(path: pPath) else {
+                throw NSError(domain: "LS100", code: 19, userInfo: [NSLocalizedDescriptionKey: "无法读取 .100ls.json 文件"])
+            }
+            return [
+                "needsPackageImport": true,
+                "packageJson": rawJson,
+                "fileName": URL(fileURLWithPath: pPath).lastPathComponent,
+            ]
+        }
+
+        if videoPath == nil, let sPath = subPath {
+            guard let rawSub = readTextFileAutoEncoding(path: sPath), !rawSub.isEmpty else {
+                throw NSError(domain: "LS100", code: 23, userInfo: [NSLocalizedDescriptionKey: "无法读取字幕文件内容（请确认编码为 UTF-8/UTF-16/GBK）"])
+            }
+            let fileName = URL(fileURLWithPath: sPath).lastPathComponent
+            let subExt = URL(fileURLWithPath: sPath).pathExtension.lowercased()
+            let fileSize = Int64(rawSub.utf8.count)
+            let mediaHash = fnv1a64Hex(Data("\(fileName):\(rawSub)".utf8))
+            if let cachedSession = store.getSession(mediaHash: mediaHash, sourceTag: "sqlite:cache") {
+                return [
+                    "session": cachedSession,
+                    "playablePath": "",
+                    "fileName": fileName,
+                ]
+            }
+            return [
+                "needsSubtitleOnly": true,
+                "embeddedTsv": "",
+                "externalSubRaw": rawSub,
+                "externalExt": subExt,
+                "mediaHash": mediaHash,
+                "fileName": fileName,
+                "fileSize": fileSize,
+                "durationMs": 0,
+                "playablePath": "",
+                "sourceTag": "external:\(subExt)",
+            ]
+        }
+
         guard let vPath = videoPath else {
-            throw NSError(domain: "LS100", code: 20, userInfo: [NSLocalizedDescriptionKey: "未选中视频文件"])
+            throw NSError(domain: "LS100", code: 20, userInfo: [NSLocalizedDescriptionKey: "未选中支持的视频、字幕或 .100ls.json 文件"])
         }
 
         let (mediaHash, fileSize) = try computeFileMediaHash(path: vPath)
+        store.saveLocalPath(mediaHash: mediaHash, path: vPath)
         let fileName = URL(fileURLWithPath: vPath).lastPathComponent
         let vExt = URL(fileURLWithPath: vPath).pathExtension.lowercased()
 
@@ -999,22 +1219,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
             }
         }
 
-        if let sPath = subPath, let rawSub = try? String(contentsOfFile: sPath, encoding: .utf8) {
-            // 将外挂字幕转交给前端引擎或直接返回解析
+        if let sPath = subPath, let rawSub = readTextFileAutoEncoding(path: sPath), !rawSub.isEmpty {
+            let subExt = URL(fileURLWithPath: sPath).pathExtension.lowercased()
             return [
                 "needsSubtitleOnly": true,
                 "embeddedTsv": "",
                 "externalSubRaw": rawSub,
+                "externalExt": subExt,
                 "mediaHash": mediaHash,
                 "fileName": fileName,
                 "fileSize": fileSize,
                 "durationMs": durationMs,
                 "playablePath": playablePath,
-                "sourceTag": "external",
+                "localPath": vPath,
+                "sourceTag": "external:\(subExt)",
             ]
         }
 
-        let tsvRaw = (try? String(contentsOfFile: cachedTsv, encoding: .utf8)) ?? ""
+        let tsvRaw = readTextFileAutoEncoding(path: cachedTsv) ?? ""
         return [
             "needsSubtitleOnly": true,
             "embeddedTsv": tsvRaw,
@@ -1023,6 +1245,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
             "fileSize": fileSize,
             "durationMs": durationMs,
             "playablePath": playablePath,
+            "localPath": vPath,
             "sourceTag": "embedded:avhelper",
         ]
     }

@@ -98,12 +98,15 @@ async function computeVideoFileHash(file) {
 
 async function apiLoadSubtitle({ fileName, subtitleRaw, extHint, fileSize, mediaHashOverride = null }) {
   if (tauriInvoke) {
+    const cues = parseSubtitleText(subtitleRaw, extHint);
+    const precomputedChunks = buildDialogueChunks(cues);
     const res = await tauriInvoke("load_subtitle_payload", {
       fileName,
       subtitleRaw,
       extHint,
       fileSize,
       mediaHashOverride,
+      precomputedChunks,
     });
     return normalizeRustSession(res);
   }
@@ -274,6 +277,72 @@ async function apiDeleteVocab(params) {
   }
 }
 
+async function apiListAllVocab() {
+  if (tauriInvoke) {
+    try {
+      return (await tauriInvoke("list_all_vocab", {})) || [];
+    } catch (_) {
+      return [];
+    }
+  }
+  try {
+    const r = await fetch("/api/all-vocab", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
+    return r.ok ? await r.json() : [];
+  } catch (_) {
+    return [];
+  }
+}
+
+async function apiListRecentSessions() {
+  if (tauriInvoke) {
+    try {
+      return (await tauriInvoke("list_recent_sessions", {})) || [];
+    } catch (_) {
+      return [];
+    }
+  }
+  try {
+    const r = await fetch("/api/recent-sessions", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
+    return r.ok ? await r.json() : [];
+  } catch (_) {
+    return [];
+  }
+}
+
+async function apiGetSession(mediaHash) {
+  if (tauriInvoke) {
+    return await tauriInvoke("get_session", { mediaHash });
+  }
+  const r = await fetch("/api/get-session", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ mediaHash }),
+  });
+  if (!r.ok) throw new Error("未找到该历史记录");
+  return await r.json();
+}
+
+async function apiDeleteSession(mediaHash) {
+  if (tauriInvoke) {
+    try {
+      const res = await tauriInvoke("delete_session", { mediaHash });
+      return !!res?.ok;
+    } catch (_) {
+      return false;
+    }
+  }
+  try {
+    const r = await fetch("/api/delete-session", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ mediaHash }),
+    });
+    return r.ok;
+  } catch (_) {
+    return false;
+  }
+}
+
 // ============ 全局应用状态与精准区间循环状态机 ============
 const state = {
   media: null,
@@ -281,6 +350,9 @@ const state = {
   activeIdx: 0,
   stage: 4, // 1..5
   sidebarFilter: "all", // all | weak | vocab
+  vocabScope: "local", // local | global
+  globalVocab: [],
+  globalVocabLoaded: false,
   vocabQuery: "",
   loopState: "IDLE", // IDLE | PLAYING | POST_ROLL | PAUSED | SEEKING
   hasVideoSource: false,
@@ -304,6 +376,10 @@ const els = {
   openMediaBtn: document.getElementById("open-media-btn"),
   filePicker: document.getElementById("file-picker"),
   demoBtn: document.getElementById("demo-btn"),
+  historyBtn: document.getElementById("history-btn"),
+  historyModal: document.getElementById("history-modal"),
+  historyList: document.getElementById("history-list"),
+  historyCloseBtn: document.getElementById("history-close-btn"),
   loadingOverlay: document.getElementById("loading-overlay"),
   loadingTitle: document.getElementById("loading-title"),
   loadingDesc: document.getElementById("loading-desc"),
@@ -461,20 +537,25 @@ function renderSidebar() {
     return true;
   });
 
-  if (filtered.length === 0) {
-    const div = document.createElement("div");
-    div.className = "empty-hint";
-    div.textContent =
-      state.sidebarFilter === "weak"
-        ? "暂无薄弱句（Stage 4 退格 ≥ 2 次或点击 🔥 标记薄弱会自动收入集训营）"
-        : state.sidebarFilter === "vocab"
-        ? "暂无收藏生词（切到 S3 原声查词，点击句子任意单词即可收藏）"
-        : "尚未载入字幕数据";
-    els.chunkList.appendChild(div);
-    return;
-  }
-
   if (state.sidebarFilter === "vocab") {
+    const scopeBar = document.createElement("div");
+    scopeBar.className = "vocab-scope-bar";
+    scopeBar.innerHTML = `
+      <button class="vocab-scope-btn${state.vocabScope === "local" ? " active" : ""}" data-scope="local">当前视频</button>
+      <button class="vocab-scope-btn${state.vocabScope === "global" ? " active" : ""}" data-scope="global">全部视频</button>
+    `;
+    scopeBar.querySelectorAll(".vocab-scope-btn").forEach((b) => {
+      b.onclick = async () => {
+        state.vocabScope = b.dataset.scope;
+        if (state.vocabScope === "global") {
+          state.globalVocab = await apiListAllVocab();
+          state.globalVocabLoaded = true;
+        }
+        renderSidebar();
+      };
+    });
+    els.chunkList.appendChild(scopeBar);
+
     const toolbar = document.createElement("div");
     toolbar.className = "vocab-toolbar";
     toolbar.innerHTML = `
@@ -496,8 +577,83 @@ function renderSidebar() {
     });
     toolbar.querySelector("#vocab-export-csv-btn").onclick = () => exportPureVocabCsv();
 
+    if (state.vocabScope === "global" && !state.globalVocabLoaded) {
+      apiListAllVocab().then((list) => {
+        state.globalVocab = list;
+        state.globalVocabLoaded = true;
+        if (state.sidebarFilter === "vocab" && state.vocabScope === "global") renderSidebar();
+      });
+    }
+
     const q = state.vocabQuery.trim().toLowerCase();
     let renderedCount = 0;
+
+    if (state.vocabScope === "global") {
+      for (const v of state.globalVocab) {
+        if (
+          q &&
+          !v.word.toLowerCase().includes(q) &&
+          !(v.definition || "").toLowerCase().includes(q) &&
+          !(v.contextSentence || "").toLowerCase().includes(q) &&
+          !(v.fileName || "").toLowerCase().includes(q)
+        ) {
+          continue;
+        }
+        renderedCount++;
+        const card = document.createElement("div");
+        card.className = "vocab-card";
+        const matchedChunkIdx = state.chunks.findIndex((x) => x.id === v.chunkId);
+        card.onclick = () => {
+          if (matchedChunkIdx >= 0) activateChunk(matchedChunkIdx, true);
+          else speakEnglishSentence(v.word);
+        };
+        card.innerHTML = `
+          <div class="vocab-card-head">
+            <div class="vocab-card-meta">
+              <span class="vocab-card-word">${escapeHtml(v.word)}</span>
+              <span class="vocab-card-phonetic">${v.phonetic ? `/${escapeHtml(v.phonetic)}/` : ""}</span>
+            </div>
+            <div class="vocab-card-actions">
+              <button class="vocab-icon-btn speak" title="朗读单词">🔊</button>
+              <button class="vocab-icon-btn edit" title="修改释义">✏️</button>
+              <button class="vocab-icon-btn del" title="从生词本删除">🗑</button>
+            </div>
+          </div>
+          <div class="vocab-card-def">${escapeHtml(v.definition || "未填写释义")}</div>
+          ${v.contextSentence ? `<div class="vocab-card-ctx">${escapeHtml(v.contextSentence)}</div>` : ""}
+          <div class="vocab-source-tag" title="${escapeHtml(v.fileName || "")}">📺 ${escapeHtml(v.fileName || "未知视频")}</div>
+        `;
+        card.querySelector(".vocab-icon-btn.speak").onclick = (e) => {
+          e.stopPropagation();
+          speakEnglishSentence(v.word);
+        };
+        card.querySelector(".vocab-icon-btn.edit").onclick = (e) => {
+          e.stopPropagation();
+          const targetChunk =
+            matchedChunkIdx >= 0
+              ? state.chunks[matchedChunkIdx]
+              : { id: v.chunkId, enText: v.contextSentence || "", vocabulary: [v] };
+          openWordPopover(v.word, targetChunk);
+        };
+        card.querySelector(".vocab-icon-btn.del").onclick = async (e) => {
+          e.stopPropagation();
+          const targetChunk =
+            matchedChunkIdx >= 0
+              ? state.chunks[matchedChunkIdx]
+              : { id: v.chunkId, enText: v.contextSentence || "", vocabulary: [v] };
+          await removeVocabEntry(targetChunk, v);
+        };
+        els.chunkList.appendChild(card);
+      }
+      if (renderedCount === 0) {
+        const empty = document.createElement("div");
+        empty.className = "empty-hint";
+        empty.textContent = state.globalVocab.length === 0 ? "全局生词本暂无收藏词汇。" : "没有匹配的生词记录。";
+        els.chunkList.appendChild(empty);
+      }
+      return;
+    }
+
     for (const chunk of filtered) {
       const realIdx = state.chunks.findIndex((x) => x.id === chunk.id);
       for (const v of chunk.vocabulary || []) {
@@ -547,9 +703,20 @@ function renderSidebar() {
     if (renderedCount === 0) {
       const empty = document.createElement("div");
       empty.className = "empty-hint";
-      empty.textContent = "没有匹配的生词记录。";
+      empty.textContent = state.chunks.length === 0 ? "当前未加载视频，可点击上方「全部视频」查看跨视频生词。" : "没有匹配的生词记录。";
       els.chunkList.appendChild(empty);
     }
+    return;
+  }
+
+  if (filtered.length === 0) {
+    const div = document.createElement("div");
+    div.className = "empty-hint";
+    div.textContent =
+      state.sidebarFilter === "weak"
+        ? "暂无薄弱句（Stage 4 退格 ≥ 2 次或点击 🔥 标记薄弱会自动收入集训营）"
+        : "尚未载入字幕数据";
+    els.chunkList.appendChild(div);
     return;
   }
 
@@ -944,23 +1111,32 @@ async function removeVocabEntry(chunk, entry) {
   chunk.vocabulary = (chunk.vocabulary || []).filter(
     (item) => !(item.id === entry.id || item.word.toLowerCase() === entry.word.toLowerCase())
   );
+  state.globalVocab = state.globalVocab.filter(
+    (item) => !(item.id === entry.id || (item.chunkId === chunk.id && item.word.toLowerCase() === entry.word.toLowerCase()))
+  );
   renderSidebar();
   showToast(`已从生词本移出「${entry.word}」`, "info", 2000);
 }
 
 function exportPureVocabCsv() {
-  const rows = ["Word,Phonetic,Definition,Context,Timestamp"];
-  for (const c of state.chunks) {
-    for (const v of c.vocabulary || []) {
-      const cell = (s) => `"${String(s ?? "").replace(/"/g, '""')}"`;
-      rows.push([cell(v.word), cell(v.phonetic || ""), cell(v.definition || ""), cell(c.enText), cell(formatMs(c.startMs))].join(","));
+  const cell = (s) => `"${String(s ?? "").replace(/"/g, '""')}"`;
+  const rows = ["Word,Phonetic,Definition,Context,Source"];
+  if (state.vocabScope === "global") {
+    for (const v of state.globalVocab) {
+      rows.push([cell(v.word), cell(v.phonetic || ""), cell(v.definition || ""), cell(v.contextSentence || ""), cell(v.fileName || "")].join(","));
+    }
+  } else {
+    for (const c of state.chunks) {
+      for (const v of c.vocabulary || []) {
+        rows.push([cell(v.word), cell(v.phonetic || ""), cell(v.definition || ""), cell(c.enText), cell(formatSec(c.startTimeMs))].join(","));
+      }
     }
   }
   if (rows.length === 1) {
     showToast("生词本暂无词汇可导出", "info");
     return;
   }
-  const baseName = (state.media?.fileName || "100LS").replace(/\.[^.]+$/, "");
+  const baseName = state.vocabScope === "global" ? "100LS-all" : (state.media?.fileName || "100LS").replace(/\.[^.]+$/, "");
   downloadTextFile(`${baseName}-vocab-cards.csv`, "\uFEFF" + rows.join("\n"));
   showToast(`已导出 ${rows.length - 1} 张纯生词卡 CSV`, "success");
 }
@@ -1058,6 +1234,7 @@ els.popSaveBtn.onclick = async () => {
     chunk.vocabulary.push({ id, chunkId: chunk.id, word, phonetic, definition });
     showToast(`已收藏「${word}」到生词本`, "success", 2000);
   }
+  state.globalVocabLoaded = false;
   els.vocabPopover.classList.add("hidden");
   renderSidebar();
 };
@@ -1237,7 +1414,8 @@ applyPlatformShortcutHints();
 
 // 全局键盘流快捷键（严格区分 macOS 与 Windows，避免 macOS 下 Cmd+←/→ 抢占光标移动或 Option+W 输出 ∑）
 window.addEventListener("keydown", (e) => {
-  const inInput = document.activeElement === els.typingInput || document.activeElement === els.popDefInput;
+  const activeTag = document.activeElement?.tagName;
+  const inInput = activeTag === "INPUT" || activeTag === "TEXTAREA" || activeTag === "SELECT";
   const primaryMod = isMacPlatform ? e.metaKey : e.ctrlKey;
 
   // 打开文件：macOS (Cmd+O) / Windows (Ctrl+O)
@@ -1299,6 +1477,41 @@ window.addEventListener("keydown", (e) => {
 });
 
 // ============ 文件拖入与原生选择器（支持单视频自动抽字幕 / 视频+字幕 / .100ls.json） ============
+async function import100lsPackageToNative(rawJson) {
+  const pkg = JSON.parse(rawJson);
+  if (!pkg?.meta?.media_hash || !Array.isArray(pkg.scenes)) {
+    throw new Error("无效的 .100ls.json 同步包格式");
+  }
+  const flat = [];
+  for (const sc of pkg.scenes || []) {
+    for (const ch of sc.chunks || []) {
+      flat.push({
+        sceneIndex: sc.scene_index,
+        chunkIndex: ch.chunk_index,
+        startTimeMs: ch.start_ms,
+        endTimeMs: ch.end_ms,
+        enText: ch.en,
+        cnText: ch.cn || null,
+        isMerged: false,
+        isFlaggedHard: !!ch.is_flagged_hard,
+        vocabulary: ch.vocabulary || [],
+      });
+    }
+  }
+  const saved = await tauriInvoke("commit_native_chunks", {
+    mediaHash: pkg.meta.media_hash,
+    fileName: pkg.meta.file_name,
+    fileSize: rawJson.length,
+    durationMs: flat.at(-1)?.endTimeMs || 0,
+    sourceTag: "import:100ls.json",
+    stage: pkg.training_state?.current_stage || 4,
+    timelineOffsetMs: pkg.meta.timeline_offset_ms || 0,
+    chunks: flat,
+  });
+  await mountNativeSession(saved, null);
+  showToast(`已导入同步包 ${pkg.meta.file_name} (${flat.length} 个对话块)`, "success");
+}
+
 async function importNativePaths(paths) {
   if (!paths || !paths.length || !tauriInvoke) return;
   els.loadingOverlay.classList.remove("hidden");
@@ -1308,11 +1521,15 @@ async function importNativePaths(paths) {
 
   try {
     const res = await tauriInvoke("import_native_media", { paths });
-    if (res.needsSubtitleOnly && res.embeddedTsv) {
-      const cues = parseEmbeddedTsvBilingual(res.embeddedTsv);
+    if (res.needsPackageImport && res.packageJson) {
+      await import100lsPackageToNative(res.packageJson);
+    } else if (res.needsSubtitleOnly && (res.embeddedTsv || res.externalSubRaw)) {
+      const cues = res.embeddedTsv
+        ? parseEmbeddedTsvBilingual(res.embeddedTsv)
+        : parseSubtitleText(res.externalSubRaw, res.externalExt || "srt");
       const chunks = buildDialogueChunks(cues);
       if (chunks.length === 0) {
-        throw new Error("未能在视频内嵌轨或同目录找到可用文本字幕，请同时选中一个 .srt/.ass/.vtt 文件");
+        throw new Error("未能在视频内嵌轨或外挂字幕找到可用文本对白，请检查字幕格式");
       }
       const saved = await tauriInvoke("commit_native_chunks", {
         mediaHash: res.mediaHash,
@@ -1320,13 +1537,17 @@ async function importNativePaths(paths) {
         fileSize: res.fileSize,
         durationMs: res.durationMs || chunks.at(-1)?.endTimeMs || 0,
         sourceTag: res.sourceTag || "embedded:avhelper",
+        localPath: res.localPath || null,
         chunks,
       });
-      mountNativeSession(saved, res.playablePath);
+      await mountNativeSession(saved, res.playablePath);
+      showToast(`已成功载入 ${res.fileName || "媒体文件"} (${chunks.length} 个对话块)`, "success");
     } else if (res.session) {
-      mountNativeSession(res.session, res.playablePath);
+      await mountNativeSession(res.session, res.playablePath);
+      showToast(`已成功载入 ${res.fileName || "媒体文件"}`, "success");
+    } else {
+      throw new Error("未能识别媒体或字幕内容");
     }
-    showToast(`已成功载入 ${res.fileName || "媒体文件"}`, "success");
   } catch (err) {
     showToast(`导入失败：${err.message || err}`, "error", 5500);
   } finally {
@@ -1371,7 +1592,11 @@ async function handleFilesSelected(fileList) {
     try {
       videoHash = await computeVideoFileHash(videoFile);
     } catch (_) {}
-    if (!isMacNative) {
+    const isMkv = /\.mkv$/i.test(videoFile.name);
+    if (!isMacNative || !isMkv) {
+      if (isMacNative && tauriInvoke) {
+        tauriInvoke("native_player_unload", {}).catch(() => {});
+      }
       els.video.src = URL.createObjectURL(videoFile);
       state.hasVideoSource = true;
       state.nativeVideoActive = false;
@@ -1382,23 +1607,26 @@ async function handleFilesSelected(fileList) {
   if (pkgFile) {
     try {
       const rawJson = await pkgFile.text();
+      if (isMacNative && tauriInvoke) {
+        await import100lsPackageToNative(rawJson);
+        return;
+      }
       const pkg = JSON.parse(rawJson);
       if (!pkg?.meta?.media_hash || !Array.isArray(pkg.scenes)) {
         throw new Error("无效的 .100ls.json 同步包格式");
       }
-      if (!isMacNative) {
-        try {
-          const r = await fetch("/api/import-100ls", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ packageJson: rawJson }),
-          });
-          if (r.ok) {
-            mountSession(await r.json());
-            return;
-          }
-        } catch (_) {}
-      }
+      try {
+        const r = await fetch("/api/import-100ls", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ packageJson: rawJson }),
+        });
+        if (r.ok) {
+          mountSession(await r.json());
+          showToast(`已导入同步包 ${pkg.meta.file_name}`, "success");
+          return;
+        }
+      } catch (_) {}
       const flat = [];
       let idCounter = 1;
       for (const sc of pkg.scenes || []) {
@@ -1468,8 +1696,97 @@ async function handleFilesSelected(fileList) {
   }
 
   if (videoFile) {
-    showToast("网页模式无法直接抽取 MKV/MP4 内嵌字幕，请将同名 .srt/.ass 与视频一起拖入（macOS 原生版请直接点「载入视频/字幕」按钮）", "info", 6000);
+    const tip = isMacNative
+      ? "macOS 拖拽 MKV/单视频无法自动抽取内嵌字幕，请点击右上角「载入视频/字幕」按钮选择视频，或将 .srt/.ass 与 .mp4 一起拖入"
+      : "网页模式无法直接抽取 MKV/MP4 内嵌字幕，请将同名 .srt/.ass 与视频一起拖入";
+    showToast(tip, "info", 6000);
   }
+}
+
+// ============ 最近学习记录（历史会话一键恢复） ============
+function formatRelativeTime(tsSec) {
+  if (!tsSec) return "";
+  const diff = Math.max(0, Math.floor(Date.now() / 1000) - tsSec);
+  if (diff < 60) return "刚刚";
+  if (diff < 3600) return `${Math.floor(diff / 60)} 分钟前`;
+  if (diff < 86400) return `${Math.floor(diff / 3600)} 小时前`;
+  return `${Math.floor(diff / 86400)} 天前`;
+}
+
+async function openHistoryModal() {
+  els.historyModal.classList.remove("hidden");
+  els.historyList.innerHTML = '<div class="empty-hint">正在加载学习记录...</div>';
+  const sessions = await apiListRecentSessions();
+  els.historyList.innerHTML = "";
+  if (!sessions.length) {
+    els.historyList.innerHTML = '<div class="empty-hint">暂无持久化学习记录（导入视频/字幕或载入演示场景后自动记录）</div>';
+    return;
+  }
+  for (const s of sessions) {
+    const card = document.createElement("div");
+    card.className = "history-card";
+    card.innerHTML = `
+      <div class="history-card-main">
+        <div class="history-card-name">${escapeHtml(s.fileName)}</div>
+        <div class="history-card-meta">
+          <span class="history-stage-badge">Stage ${s.currentStage}</span>
+          <span>已攻克 ${s.masteredCount}/${s.totalChunks}</span>
+          <span>🔥 薄弱 ${s.weakCount}</span>
+          <span>📖 生词 ${s.vocabCount}</span>
+          <span>${formatRelativeTime(s.updatedAt)}</span>
+        </div>
+      </div>
+      <div class="vocab-card-actions">
+        <button class="btn tiny accent history-resume-btn">继续学习</button>
+        <button class="vocab-icon-btn del" title="删除此记录">🗑</button>
+      </div>
+    `;
+    const resume = async () => {
+      try {
+        const res = await apiGetSession(s.mediaHash);
+        els.historyModal.classList.add("hidden");
+        if (isMacNative && res?.session) {
+          await mountNativeSession(res.session, res.playablePath || null);
+          showToast(
+            res.playablePath ? `已恢复《${s.fileName}》及视频画面` : `已恢复《${s.fileName}》训练进度（纯音频/字幕模式）`,
+            "success"
+          );
+        } else {
+          state.hasVideoSource = false;
+          state.nativeVideoActive = false;
+          els.video.removeAttribute("src");
+          els.synthBackdrop.classList.remove("hidden");
+          mountSession(res);
+          showToast(`已恢复《${s.fileName}》训练进度（如需画面可拖入原视频绑定）`, "success");
+        }
+      } catch (err) {
+        showToast(`恢复记录失败：${err.message || err}`, "error");
+      }
+    };
+    card.onclick = resume;
+    card.querySelector(".history-resume-btn").onclick = (e) => {
+      e.stopPropagation();
+      resume();
+    };
+    card.querySelector(".vocab-icon-btn.del").onclick = async (e) => {
+      e.stopPropagation();
+      await apiDeleteSession(s.mediaHash);
+      card.remove();
+      if (!els.historyList.children.length) {
+        els.historyList.innerHTML = '<div class="empty-hint">暂无持久化学习记录</div>';
+      }
+      showToast(`已删除《${s.fileName}》记录`, "info", 2000);
+    };
+    els.historyList.appendChild(card);
+  }
+}
+
+if (els.historyBtn) els.historyBtn.onclick = openHistoryModal;
+if (els.historyCloseBtn) els.historyCloseBtn.onclick = () => els.historyModal.classList.add("hidden");
+if (els.historyModal) {
+  els.historyModal.onclick = (e) => {
+    if (e.target === els.historyModal) els.historyModal.classList.add("hidden");
+  };
 }
 
 els.openMediaBtn.onclick = async () => {
