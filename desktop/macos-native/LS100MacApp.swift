@@ -786,9 +786,69 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
             )
             replyToJs(id: reqId, ok: true, payload: id)
 
+        case "lookup_word":
+            let rawWord = ((args["word"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            DispatchQueue.global(qos: .userInitiated).async {
+                let res = self.lookupWordTranslation(word: rawWord)
+                DispatchQueue.main.async { self.replyToJs(id: reqId, ok: true, payload: res) }
+            }
+
         default:
             replyToJs(id: reqId, ok: true, payload: ["ok": true])
         }
+    }
+
+    private func lookupWordTranslation(word: String) -> [String: Any] {
+        guard !word.isEmpty,
+              let q = word.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) else {
+            return ["word": word, "phonetic": "", "definition": ""]
+        }
+
+        var phonetic = ""
+        var definition = ""
+        let group = DispatchGroup()
+
+        // 1. 查询有道简明英汉释义
+        if let ydUrl = URL(string: "https://dict.youdao.com/suggest?num=1&doctype=json&q=\(q)") {
+            group.enter()
+            var req = URLRequest(url: ydUrl, timeoutInterval: 2.5)
+            req.setValue("Mozilla/5.0", forHTTPHeaderField: "User-Agent")
+            URLSession.shared.dataTask(with: req) { data, _, _ in
+                defer { group.leave() }
+                guard let data = data,
+                      let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                      let d = root["data"] as? [String: Any],
+                      let entries = d["entries"] as? [[String: Any]],
+                      let first = entries.first,
+                      let explain = first["explain"] as? String else { return }
+                definition = explain.trimmingCharacters(in: .whitespacesAndNewlines)
+            }.resume()
+        }
+
+        // 2. 查询 IPA 国际音标
+        if let ipaUrl = URL(string: "https://api.dictionaryapi.dev/api/v2/entries/en/\(q)") {
+            group.enter()
+            let req = URLRequest(url: ipaUrl, timeoutInterval: 2.5)
+            URLSession.shared.dataTask(with: req) { data, _, _ in
+                defer { group.leave() }
+                guard let data = data,
+                      let arr = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]],
+                      let first = arr.first else { return }
+                if let p = first["phonetic"] as? String, !p.isEmpty {
+                    phonetic = p.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+                } else if let phonetics = first["phonetics"] as? [[String: Any]] {
+                    for item in phonetics {
+                        if let t = item["text"] as? String, !t.isEmpty {
+                            phonetic = t.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+                            break
+                        }
+                    }
+                }
+            }.resume()
+        }
+
+        _ = group.wait(timeout: .now() + 3.0)
+        return ["word": word, "phonetic": phonetic, "definition": definition]
     }
 
     private func findAvHelperBinary() -> String? {

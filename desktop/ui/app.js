@@ -314,6 +314,7 @@ const els = {
   popPhonetic: document.getElementById("pop-phonetic"),
   popDefInput: document.getElementById("pop-def-input"),
   popSpeakBtn: document.getElementById("pop-speak-btn"),
+  popTranslateBtn: document.getElementById("pop-translate-btn"),
   popSaveBtn: document.getElementById("pop-save-btn"),
   popCloseBtn: document.getElementById("pop-close-btn"),
   exportJsonBtn: document.getElementById("export-json-btn"),
@@ -442,6 +443,27 @@ function renderSidebar() {
         ? "暂无收藏生词（切到 S3 原声查词，点击句子任意单词即可收藏）"
         : "尚未载入字幕数据";
     els.chunkList.appendChild(div);
+    return;
+  }
+
+  if (state.sidebarFilter === "vocab") {
+    for (const chunk of filtered) {
+      const realIdx = state.chunks.findIndex((x) => x.id === chunk.id);
+      for (const v of chunk.vocabulary || []) {
+        const card = document.createElement("div");
+        card.className = "vocab-card";
+        card.onclick = () => activateChunk(realIdx, true);
+        card.innerHTML = `
+          <div class="vocab-card-head">
+            <span class="vocab-card-word">${escapeHtml(v.word)}</span>
+            <span class="vocab-card-phonetic">${v.phonetic ? `/${escapeHtml(v.phonetic)}/` : ""} · #${chunk.chunkIndex}</span>
+          </div>
+          <div class="vocab-card-def">${escapeHtml(v.definition || "未填写释义")}</div>
+          <div class="vocab-card-ctx">${escapeHtml(chunk.enText)}</div>
+        `;
+        els.chunkList.appendChild(card);
+      }
+    }
     return;
   }
 
@@ -773,21 +795,112 @@ function renderStage4TypingDiff(rawTyped) {
   els.metricSim.textContent = `${Math.round(evalRes.similarity * 100)}%`;
 }
 
-// ============ Stage 3 即时查词与生词本收藏 ============
-function openWordPopover(word, chunk) {
-  const key = word.toLowerCase().replace(/'s$/i, "");
-  const entry = MINI_DICT[key] || MINI_DICT[word.toLowerCase()];
+// ============ Stage 3 即时查词翻译与生词本收藏 ============
+const wordLookupCache = new Map();
+
+function lookupOfflineDict(word) {
+  const low = word.toLowerCase().replace(/'s$/i, "");
+  const candidates = [
+    low,
+    low.replace(/ing$/, ""),
+    low.replace(/ed$/, ""),
+    low.replace(/ies$/, "y"),
+    low.replace(/es$/, ""),
+    low.replace(/s$/, ""),
+  ];
+  for (const c of candidates) {
+    if (MINI_DICT[c]) return MINI_DICT[c];
+  }
+  return null;
+}
+
+async function apiLookupWord(word) {
+  const key = word.toLowerCase();
+  if (wordLookupCache.has(key)) return wordLookupCache.get(key);
+
+  let result = { phonetic: "", definition: "" };
+  const offline = lookupOfflineDict(word);
+  if (offline) {
+    result = { phonetic: offline.p, definition: offline.d };
+  }
+
+  if (tauriInvoke) {
+    try {
+      const res = await tauriInvoke("lookup_word", { word });
+      if (res) {
+        result.phonetic = res.phonetic || result.phonetic;
+        result.definition = res.definition || result.definition;
+      }
+    } catch (_) {}
+  } else {
+    try {
+      const r = await fetch("/api/lookup-word", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ word }),
+      });
+      if (r.ok) {
+        const res = await r.json();
+        result.phonetic = res.phonetic || result.phonetic;
+        result.definition = res.definition || result.definition;
+      }
+    } catch (_) {}
+  }
+
+  if (result.definition || result.phonetic) {
+    wordLookupCache.set(key, result);
+  }
+  return result;
+}
+
+async function openWordPopover(word, chunk) {
+  const offline = lookupOfflineDict(word);
   state.selectedWord = {
     word,
-    phonetic: entry ? entry.p : "美式原声",
+    phonetic: offline ? offline.p : "查词中...",
     chunk,
   };
   els.popWord.textContent = word;
-  els.popPhonetic.textContent = `/${state.selectedWord.phonetic}/`;
-  els.popDefInput.value = entry ? entry.d : "";
+  els.popPhonetic.textContent = offline ? `/${offline.p}/` : "";
+  els.popDefInput.value = offline ? offline.d : "";
+  els.popDefInput.placeholder = offline ? "中文释义（可修改）" : "正在联网翻译中...";
   els.vocabPopover.classList.remove("hidden");
   els.popDefInput.focus();
+
+  const looked = await apiLookupWord(word);
+  if (state.selectedWord?.word !== word) return;
+  if (looked.phonetic) {
+    state.selectedWord.phonetic = looked.phonetic;
+    els.popPhonetic.textContent = `/${looked.phonetic}/`;
+  } else if (!offline) {
+    state.selectedWord.phonetic = "美式原声";
+    els.popPhonetic.textContent = "/美式原声/";
+  }
+  if (looked.definition && !els.popDefInput.value.trim()) {
+    els.popDefInput.value = looked.definition;
+  } else if (!looked.definition && !els.popDefInput.value.trim()) {
+    els.popDefInput.placeholder = "离线未收录，可手动输入中文释义";
+  }
 }
+
+els.popTranslateBtn.onclick = async () => {
+  if (!state.selectedWord) return;
+  const word = state.selectedWord.word;
+  wordLookupCache.delete(word.toLowerCase());
+  els.popDefInput.placeholder = "正在联网翻译中...";
+  const looked = await apiLookupWord(word);
+  if (state.selectedWord?.word !== word) return;
+  if (looked.phonetic) {
+    state.selectedWord.phonetic = looked.phonetic;
+    els.popPhonetic.textContent = `/${looked.phonetic}/`;
+  }
+  if (looked.definition) {
+    els.popDefInput.value = looked.definition;
+    showToast(`已获取「${word}」中文释义`, "success", 2000);
+  } else {
+    showToast("未能联网获取释义，请检查网络或手动输入", "info");
+  }
+};
 
 els.popSpeakBtn.onclick = () => {
   if (state.selectedWord) speakEnglishSentence(state.selectedWord.word);

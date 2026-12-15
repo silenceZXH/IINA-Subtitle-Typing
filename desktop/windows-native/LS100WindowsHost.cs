@@ -6,6 +6,7 @@ using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Net;
+using System.Net.Http;
 using System.Net.Sockets;
 using System.Text;
 using System.Text.Json;
@@ -648,6 +649,28 @@ namespace LS100Windows
                     string? cx = root.TryGetProperty("contextSentence", out var v3) ? v3.GetString() : null;
                     long vid = store.AddVocab(cid, w, ph, df, cx);
                     WriteHttp(stream, "200 OK", "application/json", Encoding.UTF8.GetBytes($"{{\"ok\":true,\"id\":{vid}}}"));
+                    return;
+                }
+                if (rawPath == "/api/lookup-word")
+                {
+                    string w = root.TryGetProperty("word", out var wp) ? (wp.GetString() ?? "").Trim() : "";
+                    string def = "";
+                    try
+                    {
+                        using var hc = new HttpClient { Timeout = TimeSpan.FromSeconds(2.5) };
+                        string ydJson = hc.GetStringAsync($"https://dict.youdao.com/suggest?num=1&doctype=json&q={Uri.EscapeDataString(w)}").GetAwaiter().GetResult();
+                        using var ydDoc = JsonDocument.Parse(ydJson);
+                        if (ydDoc.RootElement.TryGetProperty("data", out var ydData) &&
+                            ydData.TryGetProperty("entries", out var entries) &&
+                            entries.GetArrayLength() > 0 &&
+                            entries[0].TryGetProperty("explain", out var exp))
+                        {
+                            def = exp.GetString() ?? "";
+                        }
+                    }
+                    catch { }
+                    WriteHttp(stream, "200 OK", "application/json; charset=utf-8",
+                        Encoding.UTF8.GetBytes(JsonSerializer.Serialize(new { word = w, phonetic = "", definition = def })));
                     return;
                 }
             }

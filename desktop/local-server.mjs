@@ -381,6 +381,27 @@ export function startLocalStudioServer({ port = 10015, dbPath } = {}) {
           return;
         }
 
+        if (url.pathname === "/api/lookup-word") {
+          const word = String(payload.word || "").trim();
+          let definition = "";
+          let phonetic = "";
+          if (word) {
+            try {
+              const yd = await fetch(
+                `https://dict.youdao.com/suggest?num=1&doctype=json&q=${encodeURIComponent(word)}`,
+                { signal: AbortSignal.timeout(2500) }
+              );
+              if (yd.ok) {
+                const j = await yd.json();
+                definition = j?.data?.entries?.[0]?.explain || "";
+              }
+            } catch (_) {}
+          }
+          res.writeHead(200, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ word, phonetic, definition }));
+          return;
+        }
+
         if (url.pathname === "/api/export") {
           const session = store.getSession(payload.mediaHash);
           if (!session) throw new Error("未找到该视频的训练记录");
