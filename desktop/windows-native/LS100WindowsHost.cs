@@ -415,6 +415,15 @@ namespace LS100Windows
                 {
                     var c = s.Chunks.FirstOrDefault(x => x.Id == chunkId);
                     if (c == null) continue;
+                    var existing = c.Vocabulary.FirstOrDefault(v => string.Equals(v.Word, word, StringComparison.OrdinalIgnoreCase));
+                    if (existing != null)
+                    {
+                        if (!string.IsNullOrEmpty(phonetic)) existing.Phonetic = phonetic;
+                        if (!string.IsNullOrEmpty(definition)) existing.Definition = definition;
+                        if (!string.IsNullOrEmpty(context)) existing.ContextSentence = context;
+                        Flush();
+                        return existing.Id;
+                    }
                     long id = _data.NextVocabId++;
                     c.Vocabulary.Add(new VocabEntry
                     {
@@ -429,6 +438,34 @@ namespace LS100Windows
                     return id;
                 }
                 return 0;
+            }
+        }
+
+        public bool DeleteVocab(long? id, long? chunkId, string? word)
+        {
+            lock (_lock)
+            {
+                foreach (var s in _data.Sessions.Values)
+                {
+                    foreach (var c in s.Chunks)
+                    {
+                        int removed = 0;
+                        if (id.HasValue && id.Value > 0)
+                        {
+                            removed = c.Vocabulary.RemoveAll(v => v.Id == id.Value);
+                        }
+                        if (removed == 0 && chunkId.HasValue && c.Id == chunkId.Value && !string.IsNullOrEmpty(word))
+                        {
+                            removed = c.Vocabulary.RemoveAll(v => string.Equals(v.Word, word, StringComparison.OrdinalIgnoreCase));
+                        }
+                        if (removed > 0)
+                        {
+                            Flush();
+                            return true;
+                        }
+                    }
+                }
+                return false;
             }
         }
     }
@@ -649,6 +686,15 @@ namespace LS100Windows
                     string? cx = root.TryGetProperty("contextSentence", out var v3) ? v3.GetString() : null;
                     long vid = store.AddVocab(cid, w, ph, df, cx);
                     WriteHttp(stream, "200 OK", "application/json", Encoding.UTF8.GetBytes($"{{\"ok\":true,\"id\":{vid}}}"));
+                    return;
+                }
+                if (rawPath == "/api/delete-vocab")
+                {
+                    long? vid = root.TryGetProperty("id", out var v1) && v1.ValueKind == JsonValueKind.Number ? v1.GetInt64() : null;
+                    long? cid = root.TryGetProperty("chunkId", out var v2) && v2.ValueKind == JsonValueKind.Number ? v2.GetInt64() : null;
+                    string? w = root.TryGetProperty("word", out var v3) ? v3.GetString() : null;
+                    bool ok = store.DeleteVocab(vid, cid, w);
+                    WriteHttp(stream, "200 OK", "application/json", Encoding.UTF8.GetBytes($"{{\"ok\":{(ok ? "true" : "false")}}}"));
                     return;
                 }
                 if (rawPath == "/api/lookup-word")

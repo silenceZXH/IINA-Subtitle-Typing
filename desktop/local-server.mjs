@@ -244,6 +244,19 @@ export function createSqliteStore(dbFilePath) {
     },
     addVocab({ chunkId, word, phonetic, definition, contextSentence }) {
       const now = Math.floor(Date.now() / 1000);
+      const existing = db
+        .prepare("SELECT id FROM vocabulary_notes WHERE chunk_id = ? AND LOWER(word) = LOWER(?) LIMIT 1")
+        .get(chunkId, word);
+      if (existing) {
+        db.prepare(
+          `UPDATE vocabulary_notes
+           SET phonetic = COALESCE(?, phonetic),
+               definition = COALESCE(?, definition),
+               context_sentence = COALESCE(?, context_sentence)
+           WHERE id = ?`
+        ).run(phonetic || null, definition || null, contextSentence || null, existing.id);
+        return Number(existing.id);
+      }
       const res = db
         .prepare(
           `INSERT INTO vocabulary_notes (chunk_id, word, phonetic, definition, context_sentence, created_at)
@@ -251,6 +264,19 @@ export function createSqliteStore(dbFilePath) {
         )
         .run(chunkId, word, phonetic || null, definition || null, contextSentence || null, now);
       return Number(res.lastInsertRowid);
+    },
+    deleteVocab({ id, chunkId, word }) {
+      if (id) {
+        const res = db.prepare("DELETE FROM vocabulary_notes WHERE id = ?").run(id);
+        if (res.changes > 0) return true;
+      }
+      if (chunkId && word) {
+        const res = db
+          .prepare("DELETE FROM vocabulary_notes WHERE chunk_id = ? AND LOWER(word) = LOWER(?)")
+          .run(chunkId, word);
+        return res.changes > 0;
+      }
+      return false;
     },
   };
 }
@@ -378,6 +404,13 @@ export function startLocalStudioServer({ port = 10015, dbPath } = {}) {
           const id = store.addVocab(payload);
           res.writeHead(200, { "Content-Type": "application/json" });
           res.end(JSON.stringify({ ok: true, id }));
+          return;
+        }
+
+        if (url.pathname === "/api/delete-vocab") {
+          const ok = store.deleteVocab(payload);
+          res.writeHead(200, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ ok }));
           return;
         }
 

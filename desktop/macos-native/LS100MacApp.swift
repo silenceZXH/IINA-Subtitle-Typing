@@ -378,6 +378,35 @@ final class NativeSqliteStore {
         lock.lock()
         defer { lock.unlock() }
 
+        var checkStmt: OpaquePointer?
+        var existingId: Int64?
+        if sqlite3_prepare_v2(db, "SELECT id FROM vocabulary_notes WHERE chunk_id = ?1 AND LOWER(word) = LOWER(?2) LIMIT 1", -1, &checkStmt, nil) == SQLITE_OK {
+            sqlite3_bind_int64(checkStmt, 1, chunkId)
+            sqlite3_bind_text(checkStmt, 2, word, -1, SQLITE_TRANSIENT)
+            if sqlite3_step(checkStmt) == SQLITE_ROW {
+                existingId = sqlite3_column_int64(checkStmt, 0)
+            }
+        }
+        sqlite3_finalize(checkStmt)
+
+        if let eid = existingId {
+            var upd: OpaquePointer?
+            sqlite3_prepare_v2(db, """
+                UPDATE vocabulary_notes
+                SET phonetic = COALESCE(?1, phonetic),
+                    definition = COALESCE(?2, definition),
+                    context_sentence = COALESCE(?3, context_sentence)
+                WHERE id = ?4
+            """, -1, &upd, nil)
+            if let p = phonetic { sqlite3_bind_text(upd, 1, p, -1, SQLITE_TRANSIENT) } else { sqlite3_bind_null(upd, 1) }
+            if let d = definition { sqlite3_bind_text(upd, 2, d, -1, SQLITE_TRANSIENT) } else { sqlite3_bind_null(upd, 2) }
+            if let c = context { sqlite3_bind_text(upd, 3, c, -1, SQLITE_TRANSIENT) } else { sqlite3_bind_null(upd, 3) }
+            sqlite3_bind_int64(upd, 4, eid)
+            sqlite3_step(upd)
+            sqlite3_finalize(upd)
+            return eid
+        }
+
         let now = Int64(Date().timeIntervalSince1970)
         var stmt: OpaquePointer?
         sqlite3_prepare_v2(db, """
@@ -393,6 +422,30 @@ final class NativeSqliteStore {
         sqlite3_step(stmt)
         sqlite3_finalize(stmt)
         return sqlite3_last_insert_rowid(db)
+    }
+
+    func deleteVocab(id: Int64?, chunkId: Int64?, word: String?) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+
+        if let vid = id, vid > 0 {
+            var stmt: OpaquePointer?
+            sqlite3_prepare_v2(db, "DELETE FROM vocabulary_notes WHERE id = ?1", -1, &stmt, nil)
+            sqlite3_bind_int64(stmt, 1, vid)
+            sqlite3_step(stmt)
+            sqlite3_finalize(stmt)
+            if sqlite3_changes(db) > 0 { return true }
+        }
+        if let cid = chunkId, let w = word, !w.isEmpty {
+            var stmt: OpaquePointer?
+            sqlite3_prepare_v2(db, "DELETE FROM vocabulary_notes WHERE chunk_id = ?1 AND LOWER(word) = LOWER(?2)", -1, &stmt, nil)
+            sqlite3_bind_int64(stmt, 1, cid)
+            sqlite3_bind_text(stmt, 2, w, -1, SQLITE_TRANSIENT)
+            sqlite3_step(stmt)
+            sqlite3_finalize(stmt)
+            return sqlite3_changes(db) > 0
+        }
+        return false
     }
 }
 
@@ -785,6 +838,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
                 context: args["contextSentence"] as? String
             )
             replyToJs(id: reqId, ok: true, payload: id)
+
+        case "delete_vocab_note":
+            let id = (args["id"] as? NSNumber)?.int64Value
+            let chunkId = (args["chunkId"] as? NSNumber)?.int64Value
+            let word = args["word"] as? String
+            let ok = store.deleteVocab(id: id, chunkId: chunkId, word: word)
+            replyToJs(id: reqId, ok: true, payload: ["ok": ok])
 
         case "lookup_word":
             let rawWord = ((args["word"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)

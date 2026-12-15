@@ -248,6 +248,32 @@ async function apiAddVocab(params) {
   return Date.now();
 }
 
+async function apiDeleteVocab(params) {
+  if (state.media?.isEphemeral) return true;
+  if (tauriInvoke) {
+    try {
+      await tauriInvoke("delete_vocab_note", {
+        id: params.id ?? null,
+        chunkId: params.chunkId ?? null,
+        word: params.word ?? null,
+      });
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+  try {
+    const r = await fetch("/api/delete-vocab", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(params),
+    });
+    return r.ok;
+  } catch (_) {
+    return false;
+  }
+}
+
 // ============ 全局应用状态与精准区间循环状态机 ============
 const state = {
   media: null,
@@ -255,6 +281,7 @@ const state = {
   activeIdx: 0,
   stage: 4, // 1..5
   sidebarFilter: "all", // all | weak | vocab
+  vocabQuery: "",
   loopState: "IDLE", // IDLE | PLAYING | POST_ROLL | PAUSED | SEEKING
   hasVideoSource: false,
   nativeVideoActive: false,
@@ -315,6 +342,7 @@ const els = {
   popDefInput: document.getElementById("pop-def-input"),
   popSpeakBtn: document.getElementById("pop-speak-btn"),
   popTranslateBtn: document.getElementById("pop-translate-btn"),
+  popDeleteBtn: document.getElementById("pop-delete-btn"),
   popSaveBtn: document.getElementById("pop-save-btn"),
   popCloseBtn: document.getElementById("pop-close-btn"),
   exportJsonBtn: document.getElementById("export-json-btn"),
@@ -447,22 +475,80 @@ function renderSidebar() {
   }
 
   if (state.sidebarFilter === "vocab") {
+    const toolbar = document.createElement("div");
+    toolbar.className = "vocab-toolbar";
+    toolbar.innerHTML = `
+      <input type="text" class="vocab-search-input" id="vocab-search-input" placeholder="搜索生词 / 释义..." value="${escapeHtml(state.vocabQuery)}" />
+      <button class="btn tiny" id="vocab-export-csv-btn" title="仅导出纯生词卡片 CSV">导出词卡</button>
+    `;
+    els.chunkList.appendChild(toolbar);
+
+    const searchInput = toolbar.querySelector("#vocab-search-input");
+    searchInput.addEventListener("input", (e) => {
+      state.vocabQuery = e.target.value;
+      const pos = e.target.selectionStart;
+      renderSidebar();
+      const nextInput = document.getElementById("vocab-search-input");
+      if (nextInput) {
+        nextInput.focus();
+        nextInput.setSelectionRange(pos, pos);
+      }
+    });
+    toolbar.querySelector("#vocab-export-csv-btn").onclick = () => exportPureVocabCsv();
+
+    const q = state.vocabQuery.trim().toLowerCase();
+    let renderedCount = 0;
     for (const chunk of filtered) {
       const realIdx = state.chunks.findIndex((x) => x.id === chunk.id);
       for (const v of chunk.vocabulary || []) {
+        if (
+          q &&
+          !v.word.toLowerCase().includes(q) &&
+          !(v.definition || "").toLowerCase().includes(q) &&
+          !(chunk.enText || "").toLowerCase().includes(q)
+        ) {
+          continue;
+        }
+        renderedCount++;
         const card = document.createElement("div");
         card.className = "vocab-card";
         card.onclick = () => activateChunk(realIdx, true);
         card.innerHTML = `
           <div class="vocab-card-head">
-            <span class="vocab-card-word">${escapeHtml(v.word)}</span>
-            <span class="vocab-card-phonetic">${v.phonetic ? `/${escapeHtml(v.phonetic)}/` : ""} · #${chunk.chunkIndex}</span>
+            <div class="vocab-card-meta">
+              <span class="vocab-card-word">${escapeHtml(v.word)}</span>
+              <span class="vocab-card-phonetic">${v.phonetic ? `/${escapeHtml(v.phonetic)}/` : ""} · #${chunk.chunkIndex}</span>
+            </div>
+            <div class="vocab-card-actions">
+              <button class="vocab-icon-btn speak" title="朗读单词">🔊</button>
+              <button class="vocab-icon-btn edit" title="修改释义">✏️</button>
+              <button class="vocab-icon-btn del" title="从生词本删除">🗑</button>
+            </div>
           </div>
           <div class="vocab-card-def">${escapeHtml(v.definition || "未填写释义")}</div>
           <div class="vocab-card-ctx">${escapeHtml(chunk.enText)}</div>
         `;
+        card.querySelector(".vocab-icon-btn.speak").onclick = (e) => {
+          e.stopPropagation();
+          speakEnglishSentence(v.word);
+        };
+        card.querySelector(".vocab-icon-btn.edit").onclick = (e) => {
+          e.stopPropagation();
+          activateChunk(realIdx, false);
+          openWordPopover(v.word, chunk);
+        };
+        card.querySelector(".vocab-icon-btn.del").onclick = async (e) => {
+          e.stopPropagation();
+          await removeVocabEntry(chunk, v);
+        };
         els.chunkList.appendChild(card);
       }
+    }
+    if (renderedCount === 0) {
+      const empty = document.createElement("div");
+      empty.className = "empty-hint";
+      empty.textContent = "没有匹配的生词记录。";
+      els.chunkList.appendChild(empty);
     }
     return;
   }
@@ -853,26 +939,61 @@ async function apiLookupWord(word) {
   return result;
 }
 
+async function removeVocabEntry(chunk, entry) {
+  await apiDeleteVocab({ id: entry.id, chunkId: chunk.id, word: entry.word });
+  chunk.vocabulary = (chunk.vocabulary || []).filter(
+    (item) => !(item.id === entry.id || item.word.toLowerCase() === entry.word.toLowerCase())
+  );
+  renderSidebar();
+  showToast(`已从生词本移出「${entry.word}」`, "info", 2000);
+}
+
+function exportPureVocabCsv() {
+  const rows = ["Word,Phonetic,Definition,Context,Timestamp"];
+  for (const c of state.chunks) {
+    for (const v of c.vocabulary || []) {
+      const cell = (s) => `"${String(s ?? "").replace(/"/g, '""')}"`;
+      rows.push([cell(v.word), cell(v.phonetic || ""), cell(v.definition || ""), cell(c.enText), cell(formatMs(c.startMs))].join(","));
+    }
+  }
+  if (rows.length === 1) {
+    showToast("生词本暂无词汇可导出", "info");
+    return;
+  }
+  const baseName = (state.media?.fileName || "100LS").replace(/\.[^.]+$/, "");
+  downloadTextFile(`${baseName}-vocab-cards.csv`, "\uFEFF" + rows.join("\n"));
+  showToast(`已导出 ${rows.length - 1} 张纯生词卡 CSV`, "success");
+}
+
 async function openWordPopover(word, chunk) {
+  const clean = word.trim();
+  const existing = (chunk.vocabulary || []).find((v) => v.word.toLowerCase() === clean.toLowerCase());
   const offline = lookupOfflineDict(word);
   state.selectedWord = {
-    word,
-    phonetic: offline ? offline.p : "查词中...",
+    word: clean,
+    phonetic: existing?.phonetic || (offline ? offline.p : "查词中..."),
     chunk,
+    existing,
   };
-  els.popWord.textContent = word;
-  els.popPhonetic.textContent = offline ? `/${offline.p}/` : "";
-  els.popDefInput.value = offline ? offline.d : "";
-  els.popDefInput.placeholder = offline ? "中文释义（可修改）" : "正在联网翻译中...";
+  els.popWord.textContent = clean;
+  els.popPhonetic.textContent = state.selectedWord.phonetic && state.selectedWord.phonetic !== "查词中..."
+    ? `/${state.selectedWord.phonetic}/`
+    : "";
+  els.popDefInput.value = existing?.definition || (offline ? offline.d : "");
+  els.popDefInput.placeholder = existing || offline ? "中文释义（可修改）" : "正在联网翻译中...";
+  els.popSaveBtn.textContent = existing ? "✓ 更新生词" : "+ 收藏到生词本";
+  els.popDeleteBtn.classList.toggle("hidden", !existing);
   els.vocabPopover.classList.remove("hidden");
   els.popDefInput.focus();
 
-  const looked = await apiLookupWord(word);
-  if (state.selectedWord?.word !== word) return;
+  if (existing && existing.definition && existing.phonetic && existing.phonetic !== "美式原声") return;
+
+  const looked = await apiLookupWord(clean);
+  if (state.selectedWord?.word !== clean) return;
   if (looked.phonetic) {
     state.selectedWord.phonetic = looked.phonetic;
     els.popPhonetic.textContent = `/${looked.phonetic}/`;
-  } else if (!offline) {
+  } else if (!offline && !existing?.phonetic) {
     state.selectedWord.phonetic = "美式原声";
     els.popPhonetic.textContent = "/美式原声/";
   }
@@ -910,9 +1031,15 @@ els.popCloseBtn.onclick = () => {
   els.vocabPopover.classList.add("hidden");
 };
 
+els.popDeleteBtn.onclick = async () => {
+  if (!state.selectedWord?.existing) return;
+  await removeVocabEntry(state.selectedWord.chunk, state.selectedWord.existing);
+  els.vocabPopover.classList.add("hidden");
+};
+
 els.popSaveBtn.onclick = async () => {
   if (!state.selectedWord) return;
-  const { word, phonetic, chunk } = state.selectedWord;
+  const { word, phonetic, chunk, existing } = state.selectedWord;
   const definition = els.popDefInput.value.trim() || "重点关注词汇";
   const id = await apiAddVocab({
     chunkId: chunk.id,
@@ -922,7 +1049,15 @@ els.popSaveBtn.onclick = async () => {
     contextSentence: chunk.enText,
   });
   chunk.vocabulary = chunk.vocabulary || [];
-  chunk.vocabulary.push({ id, chunkId: chunk.id, word, phonetic, definition });
+  if (existing) {
+    existing.id = id || existing.id;
+    existing.phonetic = phonetic;
+    existing.definition = definition;
+    showToast(`已更新「${word}」释义`, "success", 2000);
+  } else {
+    chunk.vocabulary.push({ id, chunkId: chunk.id, word, phonetic, definition });
+    showToast(`已收藏「${word}」到生词本`, "success", 2000);
+  }
   els.vocabPopover.classList.add("hidden");
   renderSidebar();
 };
