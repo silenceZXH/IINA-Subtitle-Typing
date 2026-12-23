@@ -76,33 +76,16 @@ print(f"Bundled {len(seen)} standalone arm64 FFmpeg libraries.")
 PY
 fi
 
-echo "== [3/5] 封装前端静态引擎与生成应用图标..."
+echo "== [3/5] 封装前端静态引擎与写入应用图标..."
 cp -R "$UI_SRC/"* "$APP_BUNDLE/Contents/Resources/ui/"
 
-ICONSET="/tmp/100ls-AppIcon.iconset"
-rm -rf "$ICONSET"
-mkdir -p "$ICONSET"
-swift -module-cache-path /tmp/100ls-swift-cache -e '
-import AppKit
-for sz in [16, 32, 64, 128, 256, 512, 1024] {
-    let img = NSImage(size: NSSize(width: sz, height: sz))
-    img.lockFocus()
-    let rect = NSRect(x: 0, y: 0, width: sz, height: sz)
-    let path = NSBezierPath(roundedRect: rect.insetBy(dx: CGFloat(sz)*0.06, dy: CGFloat(sz)*0.06), xRadius: CGFloat(sz)*0.2, yRadius: CGFloat(sz)*0.2)
-    NSGradient(starting: NSColor(calibratedRed: 0.04, green: 0.08, blue: 0.16, alpha: 1),
-               ending: NSColor(calibratedRed: 0.01, green: 0.52, blue: 0.78, alpha: 1))?.draw(in: path, angle: -45)
-    let str = "100LS" as NSString
-    let font = NSFont.systemFont(ofSize: CGFloat(sz)*0.24, weight: .heavy)
-    let attrs: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: NSColor.white]
-    let tSize = str.size(withAttributes: attrs)
-    str.draw(at: NSPoint(x: (CGFloat(sz)-tSize.width)/2, y: (CGFloat(sz)-tSize.height)/2), withAttributes: attrs)
-    img.unlockFocus()
-    if let tiff = img.tiffRepresentation, let rep = NSBitmapImageRep(data: tiff), let png = rep.representation(using: .png, properties: [:]) {
-        if sz <= 512 { try? png.write(to: URL(fileURLWithPath: "/tmp/100ls-AppIcon.iconset/icon_\(sz)x\(sz).png")) }
-        if sz >= 32 { try? png.write(to: URL(fileURLWithPath: "/tmp/100ls-AppIcon.iconset/icon_\(sz/2)x\(sz/2)@2x.png")) }
-    }
-}
-' && iconutil -c icns "$ICONSET" -o "$APP_BUNDLE/Contents/Resources/AppIcon.icns" 2>/dev/null || true
+ICON_SRC="$REPO_ROOT/desktop/assets/icons/AppIcon.icns"
+if [ -f "$ICON_SRC" ]; then
+  cp "$ICON_SRC" "$APP_BUNDLE/Contents/Resources/AppIcon.icns"
+else
+  echo "ERROR: Missing AppIcon.icns at $ICON_SRC" >&2
+  exit 1
+fi
 
 cat > "$APP_BUNDLE/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>

@@ -976,6 +976,9 @@ namespace LS100Windows
                     ".css" => "text/css; charset=utf-8",
                     ".js" or ".mjs" => "application/javascript; charset=utf-8",
                     ".json" => "application/json; charset=utf-8",
+                    ".png" => "image/png",
+                    ".svg" => "image/svg+xml",
+                    ".ico" => "image/x-icon",
                     _ => "application/octet-stream"
                 };
                 WriteHttp(stream, "200 OK", mime, File.ReadAllBytes(target));

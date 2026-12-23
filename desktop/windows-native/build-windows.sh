@@ -20,6 +20,12 @@ for dll in "$REF_DIR"/*.dll; do
   REFS+=("-r:$dll")
 done
 
+ICON_WIN="$REPO_ROOT/desktop/assets/icons/AppIcon.ico"
+ICON_FLAG=()
+if [ -f "$ICON_WIN" ]; then
+  ICON_FLAG=("-win32icon:$ICON_WIN")
+fi
+
 echo "== [1/3] Roslyn 编译 Windows GUI 可执行程序 100LS Studio.exe..."
 "$DOTNET" "$CSC" \
   -nologo \
@@ -27,6 +33,7 @@ echo "== [1/3] Roslyn 编译 Windows GUI 可执行程序 100LS Studio.exe..."
   -optimize+ \
   -target:winexe \
   -platform:anycpu \
+  ${ICON_FLAG[@]+"${ICON_FLAG[@]}"} \
   "${REFS[@]}" \
   -out:"$STAGE/100LS Studio.exe" \
   "$SCRIPT_DIR/LS100WindowsHost.cs"

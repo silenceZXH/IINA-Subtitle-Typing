@@ -594,6 +594,8 @@ final class BundleSchemeHandler: NSObject, WKURLSchemeHandler {
         case "js", "mjs": mime = "application/javascript; charset=utf-8"
         case "json": mime = "application/json; charset=utf-8"
         case "svg": mime = "image/svg+xml"
+        case "png": mime = "image/png"
+        case "ico": mime = "image/x-icon"
         default: mime = "application/octet-stream"
         }
         let resp = HTTPURLResponse(

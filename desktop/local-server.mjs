@@ -363,6 +363,8 @@ const MIME_MAP = {
   ".mjs": "application/javascript; charset=utf-8",
   ".json": "application/json; charset=utf-8",
   ".svg": "image/svg+xml",
+  ".png": "image/png",
+  ".ico": "image/x-icon",
 };
 
 export function startLocalStudioServer({ port = 10015, dbPath } = {}) {
