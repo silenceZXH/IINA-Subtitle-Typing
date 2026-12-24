@@ -187,166 +187,78 @@ function normalizeRustSession(res) {
   };
 }
 
-async function apiRecordPractice(params) {
-  if (state.media?.isEphemeral) return;
+async function bridgeCall(cmd, apiPath, payload = {}, fallback = undefined) {
   if (tauriInvoke) {
-    return tauriInvoke("record_chunk_practice", {
-      chunkId: params.chunkId,
-      addPlay: params.addPlay || 0,
-      backspaces: params.backspaces || 0,
-      mastered: !!params.mastered,
-      forceFlagHard: params.forceFlagHard ?? null,
-    });
+    try {
+      return await tauriInvoke(cmd, payload);
+    } catch (err) {
+      if (fallback !== undefined) return fallback;
+      throw err;
+    }
   }
   try {
-    await fetch("/api/record-practice", {
+    const r = await fetch(apiPath, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(params),
+      body: JSON.stringify(payload),
     });
-  } catch (_) {}
-}
-
-async function apiSaveProgress(params) {
-  if (state.media?.isEphemeral) return;
-  if (tauriInvoke) {
-    return tauriInvoke("save_training_progress", {
-      mediaHash: params.mediaHash,
-      stage: params.stage,
-      lastChunkId: params.lastChunkId,
-      timelineOffsetMs: params.timelineOffsetMs,
-    });
+    if (r.ok) return await r.json();
+    if (fallback !== undefined) return fallback;
+    throw new Error(`HTTP ${r.status}`);
+  } catch (err) {
+    if (fallback !== undefined) return fallback;
+    throw err;
   }
-  try {
-    await fetch("/api/save-progress", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(params),
-    });
-  } catch (_) {}
 }
 
-async function apiAddVocab(params) {
+const apiRecordPractice = (p) =>
+  state.media?.isEphemeral
+    ? undefined
+    : bridgeCall("record_chunk_practice", "/api/record-practice", {
+        chunkId: p.chunkId,
+        addPlay: p.addPlay || 0,
+        backspaces: p.backspaces || 0,
+        mastered: !!p.mastered,
+        forceFlagHard: p.forceFlagHard ?? null,
+      }, null);
+
+const apiSaveProgress = (p) =>
+  state.media?.isEphemeral
+    ? undefined
+    : bridgeCall("save_training_progress", "/api/save-progress", p, null);
+
+async function apiAddVocab(p) {
   if (state.media?.isEphemeral) return Date.now();
-  if (tauriInvoke) {
-    return tauriInvoke("add_vocab_note", {
-      chunkId: params.chunkId,
-      word: params.word,
-      phonetic: params.phonetic || null,
-      definition: params.definition || null,
-      contextSentence: params.contextSentence || null,
-    });
-  }
-  try {
-    const r = await fetch("/api/add-vocab", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(params),
-    });
-    if (r.ok) {
-      const d = await r.json();
-      return d.id;
-    }
-  } catch (_) {}
-  return Date.now();
+  const res = await bridgeCall("add_vocab_note", "/api/add-vocab", {
+    chunkId: p.chunkId,
+    word: p.word,
+    phonetic: p.phonetic || null,
+    definition: p.definition || null,
+    contextSentence: p.contextSentence || null,
+  }, null);
+  return typeof res === "number" ? res : (res?.id ?? Date.now());
 }
 
-async function apiDeleteVocab(params) {
-  if (state.media?.isEphemeral) return true;
-  if (tauriInvoke) {
-    try {
-      await tauriInvoke("delete_vocab_note", {
-        id: params.id ?? null,
-        chunkId: params.chunkId ?? null,
-        word: params.word ?? null,
-      });
-      return true;
-    } catch (_) {
-      return false;
-    }
-  }
-  try {
-    const r = await fetch("/api/delete-vocab", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(params),
-    });
-    return r.ok;
-  } catch (_) {
-    return false;
-  }
-}
+const apiDeleteVocab = async (p) =>
+  state.media?.isEphemeral
+    ? true
+    : !!(await bridgeCall("delete_vocab_note", "/api/delete-vocab", {
+        id: p.id ?? null,
+        chunkId: p.chunkId ?? null,
+        word: p.word ?? null,
+      }, false));
 
-async function apiListAllVocab() {
-  if (tauriInvoke) {
-    try {
-      return (await tauriInvoke("list_all_vocab", {})) || [];
-    } catch (_) {
-      return [];
-    }
-  }
-  try {
-    const r = await fetch("/api/all-vocab", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
-    return r.ok ? await r.json() : [];
-  } catch (_) {
-    return [];
-  }
-}
-
-async function apiListRecentSessions() {
-  if (tauriInvoke) {
-    try {
-      return (await tauriInvoke("list_recent_sessions", {})) || [];
-    } catch (_) {
-      return [];
-    }
-  }
-  try {
-    const r = await fetch("/api/recent-sessions", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
-    return r.ok ? await r.json() : [];
-  } catch (_) {
-    return [];
-  }
-}
-
-async function apiGetSession(mediaHash) {
-  if (tauriInvoke) {
-    return await tauriInvoke("get_session", { mediaHash });
-  }
-  const r = await fetch("/api/get-session", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ mediaHash }),
-  });
-  if (!r.ok) throw new Error("未找到该历史记录");
-  return await r.json();
-}
-
-async function apiDeleteSession(mediaHash) {
-  if (tauriInvoke) {
-    try {
-      const res = await tauriInvoke("delete_session", { mediaHash });
-      return !!res?.ok;
-    } catch (_) {
-      return false;
-    }
-  }
-  try {
-    const r = await fetch("/api/delete-session", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ mediaHash }),
-    });
-    return r.ok;
-  } catch (_) {
-    return false;
-  }
-}
+const apiListAllVocab = () => bridgeCall("list_all_vocab", "/api/all-vocab", {}, []);
+const apiListRecentSessions = () => bridgeCall("list_recent_sessions", "/api/recent-sessions", {}, []);
+const apiGetSession = (mediaHash) => bridgeCall("get_session", "/api/get-session", { mediaHash });
+const apiDeleteSession = async (mediaHash) =>
+  !!(await bridgeCall("delete_session", "/api/delete-session", { mediaHash }, false))?.ok || !tauriInvoke;
 
 // ============ 全局应用状态与精准区间循环状态机 ============
 const state = {
   media: null,
   chunks: [],
+  chunkIndexById: new Map(),
   activeIdx: 0,
   stage: 4, // 1..5
   sidebarFilter: "all", // all | weak | vocab
@@ -470,11 +382,12 @@ function mountSession(session) {
   stopLoopTimers();
   state.media = session.media;
   state.chunks = session.chunks;
+  state.chunkIndexById = new Map(state.chunks.map((c, i) => [c.id, i]));
   state.stage = session.media.currentStage || 4;
   state.activeIdx = 0;
   if (session.media.lastPlayedChunkId) {
-    const found = state.chunks.findIndex((c) => c.id === session.media.lastPlayedChunkId);
-    if (found >= 0) state.activeIdx = found;
+    const found = state.chunkIndexById.get(session.media.lastPlayedChunkId);
+    if (found !== undefined) state.activeIdx = found;
   }
 
   els.mediaTitle.textContent = state.media.fileName;
@@ -527,15 +440,115 @@ function updateCounts() {
   els.countVocab.textContent = vocabTotal;
 }
 
+function buildVocabCard({ v, targetChunk, matchedIdx, subLabel, sourceFileName }) {
+  const card = document.createElement("div");
+  card.className = "vocab-card";
+  card.onclick = () => {
+    if (matchedIdx >= 0) activateChunk(matchedIdx, true);
+    else speakEnglishSentence(v.word);
+  };
+  const ctxText = v.contextSentence || targetChunk?.enText || "";
+  card.innerHTML = `
+    <div class="vocab-card-head">
+      <div class="vocab-card-meta">
+        <span class="vocab-card-word">${escapeHtml(v.word)}</span>
+        <span class="vocab-card-phonetic">${v.phonetic ? `/${escapeHtml(v.phonetic)}/` : ""}${subLabel || ""}</span>
+      </div>
+      <div class="vocab-card-actions">
+        <button class="vocab-icon-btn speak" title="朗读单词">🔊</button>
+        <button class="vocab-icon-btn edit" title="修改释义">✏️</button>
+        <button class="vocab-icon-btn del" title="从生词本删除">🗑</button>
+      </div>
+    </div>
+    <div class="vocab-card-def">${escapeHtml(v.definition || "未填写释义")}</div>
+    ${ctxText ? `<div class="vocab-card-ctx">${escapeHtml(ctxText)}</div>` : ""}
+    ${sourceFileName ? `<div class="vocab-source-tag" title="${escapeHtml(sourceFileName)}">📺 ${escapeHtml(sourceFileName)}</div>` : ""}
+  `;
+  card.querySelector(".vocab-icon-btn.speak").onclick = (e) => {
+    e.stopPropagation();
+    speakEnglishSentence(v.word);
+  };
+  card.querySelector(".vocab-icon-btn.edit").onclick = (e) => {
+    e.stopPropagation();
+    if (matchedIdx >= 0 && !sourceFileName) activateChunk(matchedIdx, false);
+    openWordPopover(v.word, targetChunk);
+  };
+  card.querySelector(".vocab-icon-btn.del").onclick = async (e) => {
+    e.stopPropagation();
+    await removeVocabEntry(targetChunk, v);
+  };
+  return card;
+}
+
+function renderVocabCardsOnly(container) {
+  container.innerHTML = "";
+  const q = state.vocabQuery.trim().toLowerCase();
+  const frag = document.createDocumentFragment();
+  let renderedCount = 0;
+
+  if (state.vocabScope === "global") {
+    for (const v of state.globalVocab) {
+      if (
+        q &&
+        !v.word.toLowerCase().includes(q) &&
+        !(v.definition || "").toLowerCase().includes(q) &&
+        !(v.contextSentence || "").toLowerCase().includes(q) &&
+        !(v.fileName || "").toLowerCase().includes(q)
+      ) continue;
+      renderedCount++;
+      const matchedIdx = state.chunkIndexById.get(v.chunkId) ?? -1;
+      const targetChunk =
+        matchedIdx >= 0
+          ? state.chunks[matchedIdx]
+          : { id: v.chunkId, enText: v.contextSentence || "", vocabulary: [v] };
+      frag.appendChild(buildVocabCard({ v, targetChunk, matchedIdx, sourceFileName: v.fileName || "未知视频" }));
+    }
+    if (renderedCount === 0) {
+      const empty = document.createElement("div");
+      empty.className = "empty-hint";
+      empty.textContent = state.globalVocab.length === 0 ? "全局生词本暂无收藏词汇。" : "没有匹配的生词记录。";
+      frag.appendChild(empty);
+    }
+    container.appendChild(frag);
+    return;
+  }
+
+  for (let realIdx = 0; realIdx < state.chunks.length; realIdx++) {
+    const chunk = state.chunks[realIdx];
+    for (const v of chunk.vocabulary || []) {
+      if (
+        q &&
+        !v.word.toLowerCase().includes(q) &&
+        !(v.definition || "").toLowerCase().includes(q) &&
+        !(chunk.enText || "").toLowerCase().includes(q)
+      ) continue;
+      renderedCount++;
+      frag.appendChild(buildVocabCard({ v, targetChunk: chunk, matchedIdx: realIdx, subLabel: ` · #${chunk.chunkIndex}` }));
+    }
+  }
+  if (renderedCount === 0) {
+    const empty = document.createElement("div");
+    empty.className = "empty-hint";
+    empty.textContent = state.chunks.length === 0 ? "当前未加载视频，可点击上方「全部视频」查看跨视频生词。" : "没有匹配的生词记录。";
+    frag.appendChild(empty);
+  }
+  container.appendChild(frag);
+}
+
+function highlightActiveSidebarCard() {
+  if (state.sidebarFilter === "vocab") return;
+  const prev = els.chunkList.querySelector(".chunk-card.active");
+  if (prev) prev.classList.remove("active");
+  const next = els.chunkList.querySelector(`.chunk-card[data-idx="${state.activeIdx}"]`);
+  if (next) {
+    next.classList.add("active");
+    next.scrollIntoView({ block: "nearest" });
+  }
+}
+
 function renderSidebar() {
   updateCounts();
   els.chunkList.innerHTML = "";
-
-  const filtered = state.chunks.filter((c) => {
-    if (state.sidebarFilter === "weak") return c.isFlaggedHard;
-    if (state.sidebarFilter === "vocab") return c.vocabulary && c.vocabulary.length > 0;
-    return true;
-  });
 
   if (state.sidebarFilter === "vocab") {
     const scopeBar = document.createElement("div");
@@ -564,16 +577,13 @@ function renderSidebar() {
     `;
     els.chunkList.appendChild(toolbar);
 
-    const searchInput = toolbar.querySelector("#vocab-search-input");
-    searchInput.addEventListener("input", (e) => {
+    const cardsWrap = document.createElement("div");
+    cardsWrap.className = "vocab-cards-wrap";
+    els.chunkList.appendChild(cardsWrap);
+
+    toolbar.querySelector("#vocab-search-input").addEventListener("input", (e) => {
       state.vocabQuery = e.target.value;
-      const pos = e.target.selectionStart;
-      renderSidebar();
-      const nextInput = document.getElementById("vocab-search-input");
-      if (nextInput) {
-        nextInput.focus();
-        nextInput.setSelectionRange(pos, pos);
-      }
+      renderVocabCardsOnly(cardsWrap);
     });
     toolbar.querySelector("#vocab-export-csv-btn").onclick = () => exportPureVocabCsv();
 
@@ -581,134 +591,15 @@ function renderSidebar() {
       apiListAllVocab().then((list) => {
         state.globalVocab = list;
         state.globalVocabLoaded = true;
-        if (state.sidebarFilter === "vocab" && state.vocabScope === "global") renderSidebar();
+        if (state.sidebarFilter === "vocab" && state.vocabScope === "global") renderVocabCardsOnly(cardsWrap);
       });
     }
 
-    const q = state.vocabQuery.trim().toLowerCase();
-    let renderedCount = 0;
-
-    if (state.vocabScope === "global") {
-      for (const v of state.globalVocab) {
-        if (
-          q &&
-          !v.word.toLowerCase().includes(q) &&
-          !(v.definition || "").toLowerCase().includes(q) &&
-          !(v.contextSentence || "").toLowerCase().includes(q) &&
-          !(v.fileName || "").toLowerCase().includes(q)
-        ) {
-          continue;
-        }
-        renderedCount++;
-        const card = document.createElement("div");
-        card.className = "vocab-card";
-        const matchedChunkIdx = state.chunks.findIndex((x) => x.id === v.chunkId);
-        card.onclick = () => {
-          if (matchedChunkIdx >= 0) activateChunk(matchedChunkIdx, true);
-          else speakEnglishSentence(v.word);
-        };
-        card.innerHTML = `
-          <div class="vocab-card-head">
-            <div class="vocab-card-meta">
-              <span class="vocab-card-word">${escapeHtml(v.word)}</span>
-              <span class="vocab-card-phonetic">${v.phonetic ? `/${escapeHtml(v.phonetic)}/` : ""}</span>
-            </div>
-            <div class="vocab-card-actions">
-              <button class="vocab-icon-btn speak" title="朗读单词">🔊</button>
-              <button class="vocab-icon-btn edit" title="修改释义">✏️</button>
-              <button class="vocab-icon-btn del" title="从生词本删除">🗑</button>
-            </div>
-          </div>
-          <div class="vocab-card-def">${escapeHtml(v.definition || "未填写释义")}</div>
-          ${v.contextSentence ? `<div class="vocab-card-ctx">${escapeHtml(v.contextSentence)}</div>` : ""}
-          <div class="vocab-source-tag" title="${escapeHtml(v.fileName || "")}">📺 ${escapeHtml(v.fileName || "未知视频")}</div>
-        `;
-        card.querySelector(".vocab-icon-btn.speak").onclick = (e) => {
-          e.stopPropagation();
-          speakEnglishSentence(v.word);
-        };
-        card.querySelector(".vocab-icon-btn.edit").onclick = (e) => {
-          e.stopPropagation();
-          const targetChunk =
-            matchedChunkIdx >= 0
-              ? state.chunks[matchedChunkIdx]
-              : { id: v.chunkId, enText: v.contextSentence || "", vocabulary: [v] };
-          openWordPopover(v.word, targetChunk);
-        };
-        card.querySelector(".vocab-icon-btn.del").onclick = async (e) => {
-          e.stopPropagation();
-          const targetChunk =
-            matchedChunkIdx >= 0
-              ? state.chunks[matchedChunkIdx]
-              : { id: v.chunkId, enText: v.contextSentence || "", vocabulary: [v] };
-          await removeVocabEntry(targetChunk, v);
-        };
-        els.chunkList.appendChild(card);
-      }
-      if (renderedCount === 0) {
-        const empty = document.createElement("div");
-        empty.className = "empty-hint";
-        empty.textContent = state.globalVocab.length === 0 ? "全局生词本暂无收藏词汇。" : "没有匹配的生词记录。";
-        els.chunkList.appendChild(empty);
-      }
-      return;
-    }
-
-    for (const chunk of filtered) {
-      const realIdx = state.chunks.findIndex((x) => x.id === chunk.id);
-      for (const v of chunk.vocabulary || []) {
-        if (
-          q &&
-          !v.word.toLowerCase().includes(q) &&
-          !(v.definition || "").toLowerCase().includes(q) &&
-          !(chunk.enText || "").toLowerCase().includes(q)
-        ) {
-          continue;
-        }
-        renderedCount++;
-        const card = document.createElement("div");
-        card.className = "vocab-card";
-        card.onclick = () => activateChunk(realIdx, true);
-        card.innerHTML = `
-          <div class="vocab-card-head">
-            <div class="vocab-card-meta">
-              <span class="vocab-card-word">${escapeHtml(v.word)}</span>
-              <span class="vocab-card-phonetic">${v.phonetic ? `/${escapeHtml(v.phonetic)}/` : ""} · #${chunk.chunkIndex}</span>
-            </div>
-            <div class="vocab-card-actions">
-              <button class="vocab-icon-btn speak" title="朗读单词">🔊</button>
-              <button class="vocab-icon-btn edit" title="修改释义">✏️</button>
-              <button class="vocab-icon-btn del" title="从生词本删除">🗑</button>
-            </div>
-          </div>
-          <div class="vocab-card-def">${escapeHtml(v.definition || "未填写释义")}</div>
-          <div class="vocab-card-ctx">${escapeHtml(chunk.enText)}</div>
-        `;
-        card.querySelector(".vocab-icon-btn.speak").onclick = (e) => {
-          e.stopPropagation();
-          speakEnglishSentence(v.word);
-        };
-        card.querySelector(".vocab-icon-btn.edit").onclick = (e) => {
-          e.stopPropagation();
-          activateChunk(realIdx, false);
-          openWordPopover(v.word, chunk);
-        };
-        card.querySelector(".vocab-icon-btn.del").onclick = async (e) => {
-          e.stopPropagation();
-          await removeVocabEntry(chunk, v);
-        };
-        els.chunkList.appendChild(card);
-      }
-    }
-    if (renderedCount === 0) {
-      const empty = document.createElement("div");
-      empty.className = "empty-hint";
-      empty.textContent = state.chunks.length === 0 ? "当前未加载视频，可点击上方「全部视频」查看跨视频生词。" : "没有匹配的生词记录。";
-      els.chunkList.appendChild(empty);
-    }
+    renderVocabCardsOnly(cardsWrap);
     return;
   }
 
+  const filtered = state.sidebarFilter === "weak" ? state.chunks.filter((c) => c.isFlaggedHard) : state.chunks;
   if (filtered.length === 0) {
     const div = document.createElement("div");
     div.className = "empty-hint";
@@ -720,6 +611,7 @@ function renderSidebar() {
     return;
   }
 
+  const frag = document.createDocumentFragment();
   let lastScene = -1;
   for (const chunk of filtered) {
     if (chunk.sceneIndex !== lastScene) {
@@ -727,12 +619,13 @@ function renderSidebar() {
       const sc = document.createElement("div");
       sc.className = "scene-divider";
       sc.textContent = `Scene ${lastScene}`;
-      els.chunkList.appendChild(sc);
+      frag.appendChild(sc);
     }
 
-    const realIdx = state.chunks.findIndex((x) => x.id === chunk.id);
+    const realIdx = state.chunkIndexById.get(chunk.id) ?? -1;
     const card = document.createElement("div");
     card.className = `chunk-card${realIdx === state.activeIdx ? " active" : ""}`;
+    card.dataset.idx = String(realIdx);
     card.onclick = () => activateChunk(realIdx, true);
 
     const tags = [];
@@ -748,8 +641,9 @@ function renderSidebar() {
       <div class="chunk-en">${escapeHtml(chunk.enText)}</div>
       ${chunk.cnText ? `<div class="chunk-cn">${escapeHtml(chunk.cnText)}</div>` : ""}
     `;
-    els.chunkList.appendChild(card);
+    frag.appendChild(card);
   }
+  els.chunkList.appendChild(frag);
 }
 
 function formatSec(ms) {
@@ -765,6 +659,7 @@ function escapeHtml(s) {
 
 // ============ 核心：精准区间循环状态机（兼容五阶段差异化行为） ============
 function stopLoopTimers() {
+  window.__ls100PlayerEvent = null;
   if (state.loopTimer) {
     clearInterval(state.loopTimer);
     state.loopTimer = null;
@@ -799,7 +694,7 @@ function activateChunk(index, autoPlay = true) {
   els.flagHardBtn.classList.toggle("active", !!chunk.isFlaggedHard);
 
   renderStageSubtitles();
-  renderSidebar();
+  highlightActiveSidebarCard();
 
   if (state.stage === 4) {
     setTimeout(() => els.typingInput.focus(), 20);
@@ -847,29 +742,24 @@ function playActiveChunkFromStart(isManualReplay = false) {
 
   if (state.nativeVideoActive && tauriInvoke) {
     syncNativeVideoViewport();
+    window.__ls100PlayerEvent = (ev) => {
+      if (!ev || !state.nativeVideoActive) return;
+      const dur = state.media?.durationMs || ev.durationMs || postRollEndMs;
+      els.timeReadout.textContent = `${formatSec(ev.currentMs ?? 0)} / ${formatSec(dur)}`;
+      if (ev.type === "post_roll" && state.loopState === "PLAYING") {
+        setLoopState("POST_ROLL");
+      } else if (ev.type === "ended") {
+        window.__ls100PlayerEvent = null;
+        onChunkPlaybackReachedEnd();
+      }
+    };
     tauriInvoke("native_player_play_range", {
       startMs,
+      rawEndMs,
+      postRollEndMs,
       speed: state.speed,
     }).catch(() => {});
     setLoopState("PLAYING");
-
-    state.loopTimer = setInterval(async () => {
-      try {
-        const res = await tauriInvoke("native_player_time", {});
-        const nowMs = res.currentMs ?? 0;
-        els.timeReadout.textContent = `${formatSec(nowMs)} / ${formatSec(state.media?.durationMs || res.durationMs || postRollEndMs)}`;
-
-        if (nowMs >= rawEndMs && nowMs < postRollEndMs && state.loopState === "PLAYING") {
-          setLoopState("POST_ROLL");
-        }
-        if (nowMs >= postRollEndMs) {
-          clearInterval(state.loopTimer);
-          state.loopTimer = null;
-          await tauriInvoke("native_player_pause", {});
-          onChunkPlaybackReachedEnd();
-        }
-      } catch (_) {}
-    }, 40);
   } else if (state.hasVideoSource) {
     els.video.playbackRate = state.speed;
     els.video.preservesPitch = true;
@@ -1477,27 +1367,40 @@ window.addEventListener("keydown", (e) => {
 });
 
 // ============ 文件拖入与原生选择器（支持单视频自动抽字幕 / 视频+字幕 / .100ls.json） ============
-async function import100lsPackageToNative(rawJson) {
+function parse100lsPackage(rawJson) {
   const pkg = JSON.parse(rawJson);
   if (!pkg?.meta?.media_hash || !Array.isArray(pkg.scenes)) {
     throw new Error("无效的 .100ls.json 同步包格式");
   }
   const flat = [];
+  let idCounter = 1;
   for (const sc of pkg.scenes || []) {
     for (const ch of sc.chunks || []) {
       flat.push({
+        id: idCounter++,
+        mediaHash: pkg.meta.media_hash,
         sceneIndex: sc.scene_index,
         chunkIndex: ch.chunk_index,
         startTimeMs: ch.start_ms,
         endTimeMs: ch.end_ms,
+        playStartMs: Math.max(0, ch.start_ms - 400),
+        playEndMs: ch.end_ms + 600,
         enText: ch.en,
         cnText: ch.cn || null,
         isMerged: false,
+        playCount: 0,
+        backspaceCount: ch.backspace_count || 0,
+        isMastered: false,
         isFlaggedHard: !!ch.is_flagged_hard,
         vocabulary: ch.vocabulary || [],
       });
     }
   }
+  return { pkg, flat };
+}
+
+async function import100lsPackageToNative(rawJson) {
+  const { pkg, flat } = parse100lsPackage(rawJson);
   const saved = await tauriInvoke("commit_native_chunks", {
     mediaHash: pkg.meta.media_hash,
     fileName: pkg.meta.file_name,
@@ -1611,10 +1514,7 @@ async function handleFilesSelected(fileList) {
         await import100lsPackageToNative(rawJson);
         return;
       }
-      const pkg = JSON.parse(rawJson);
-      if (!pkg?.meta?.media_hash || !Array.isArray(pkg.scenes)) {
-        throw new Error("无效的 .100ls.json 同步包格式");
-      }
+      const { pkg, flat } = parse100lsPackage(rawJson);
       try {
         const r = await fetch("/api/import-100ls", {
           method: "POST",
@@ -1627,30 +1527,6 @@ async function handleFilesSelected(fileList) {
           return;
         }
       } catch (_) {}
-      const flat = [];
-      let idCounter = 1;
-      for (const sc of pkg.scenes || []) {
-        for (const ch of sc.chunks || []) {
-          flat.push({
-            id: idCounter++,
-            mediaHash: pkg.meta.media_hash,
-            sceneIndex: sc.scene_index,
-            chunkIndex: ch.chunk_index,
-            startTimeMs: ch.start_ms,
-            endTimeMs: ch.end_ms,
-            playStartMs: Math.max(0, ch.start_ms - 400),
-            playEndMs: ch.end_ms + 600,
-            enText: ch.en,
-            cnText: ch.cn,
-            isMerged: false,
-            playCount: 0,
-            backspaceCount: ch.backspace_count || 0,
-            isMastered: false,
-            isFlaggedHard: !!ch.is_flagged_hard,
-            vocabulary: ch.vocabulary || [],
-          });
-        }
-      }
       mountSession({
         sourceTag: "import:100ls.json",
         media: {

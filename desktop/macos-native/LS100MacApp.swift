@@ -74,6 +74,9 @@ final class NativeSqliteStore {
         try exec("""
             PRAGMA foreign_keys = ON;
             PRAGMA journal_mode = WAL;
+            PRAGMA synchronous = NORMAL;
+            PRAGMA temp_store = MEMORY;
+            PRAGMA cache_size = -16000;
             CREATE TABLE IF NOT EXISTS media_records (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 media_hash TEXT NOT NULL UNIQUE,
@@ -170,6 +173,31 @@ final class NativeSqliteStore {
         defer { sqlite3_finalize(cStmt) }
         sqlite3_bind_text(cStmt, 1, mediaHash, -1, SQLITE_TRANSIENT)
 
+        var vocabByChunk: [Int64: [[String: Any]]] = [:]
+        var vStmt: OpaquePointer?
+        let vSql = """
+            SELECT v.id, v.chunk_id, v.word, v.phonetic, v.definition, v.context_sentence
+            FROM vocabulary_notes v
+            JOIN subtitle_chunks c ON c.id = v.chunk_id
+            WHERE c.media_hash = ?1
+            ORDER BY v.id ASC
+        """
+        if sqlite3_prepare_v2(db, vSql, -1, &vStmt, nil) == SQLITE_OK {
+            sqlite3_bind_text(vStmt, 1, mediaHash, -1, SQLITE_TRANSIENT)
+            while sqlite3_step(vStmt) == SQLITE_ROW {
+                let cid = sqlite3_column_int64(vStmt, 1)
+                vocabByChunk[cid, default: []].append([
+                    "id": sqlite3_column_int64(vStmt, 0),
+                    "chunk_id": cid,
+                    "word": String(cString: sqlite3_column_text(vStmt, 2)),
+                    "phonetic": sqlite3_column_type(vStmt, 3) == SQLITE_NULL ? "" : String(cString: sqlite3_column_text(vStmt, 3)),
+                    "definition": sqlite3_column_type(vStmt, 4) == SQLITE_NULL ? "" : String(cString: sqlite3_column_text(vStmt, 4)),
+                    "context_sentence": sqlite3_column_type(vStmt, 5) == SQLITE_NULL ? "" : String(cString: sqlite3_column_text(vStmt, 5)),
+                ])
+            }
+            sqlite3_finalize(vStmt)
+        }
+
         var chunks: [[String: Any]] = []
         while sqlite3_step(cStmt) == SQLITE_ROW {
             let cid = sqlite3_column_int64(cStmt, 0)
@@ -192,7 +220,7 @@ final class NativeSqliteStore {
                 "backspace_count": sqlite3_column_int(cStmt, 9),
                 "is_mastered": sqlite3_column_int(cStmt, 10) != 0,
                 "is_flagged_hard": sqlite3_column_int(cStmt, 11) != 0,
-                "vocabulary": listVocabLocked(chunkId: cid),
+                "vocabulary": vocabByChunk[cid] ?? [],
             ])
         }
         if chunks.isEmpty { return nil }
@@ -213,26 +241,6 @@ final class NativeSqliteStore {
             ],
             "chunks": chunks,
         ]
-    }
-
-    private func listVocabLocked(chunkId: Int64) -> [[String: Any]] {
-        var stmt: OpaquePointer?
-        let sql = "SELECT id, word, phonetic, definition, context_sentence FROM vocabulary_notes WHERE chunk_id = ?1 ORDER BY id ASC"
-        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else { return [] }
-        defer { sqlite3_finalize(stmt) }
-        sqlite3_bind_int64(stmt, 1, chunkId)
-        var list: [[String: Any]] = []
-        while sqlite3_step(stmt) == SQLITE_ROW {
-            list.append([
-                "id": sqlite3_column_int64(stmt, 0),
-                "chunk_id": chunkId,
-                "word": String(cString: sqlite3_column_text(stmt, 1)),
-                "phonetic": sqlite3_column_type(stmt, 2) == SQLITE_NULL ? "" : String(cString: sqlite3_column_text(stmt, 2)),
-                "definition": sqlite3_column_type(stmt, 3) == SQLITE_NULL ? "" : String(cString: sqlite3_column_text(stmt, 3)),
-                "context_sentence": sqlite3_column_type(stmt, 4) == SQLITE_NULL ? "" : String(cString: sqlite3_column_text(stmt, 4)),
-            ])
-        }
-        return list
     }
 
     func upsertParsedChunks(mediaHash: String, fileName: String, fileSize: Int64, durationOverrideMs: Int64? = nil, chunks: [[String: Any]]) throws {
@@ -267,12 +275,25 @@ final class NativeSqliteStore {
             sqlite3_finalize(cntStmt)
 
             if existing == 0 {
+                var cStmt: OpaquePointer?
+                var sStmt: OpaquePointer?
+                var vStmt: OpaquePointer?
+                sqlite3_prepare_v2(db, """
+                    INSERT INTO subtitle_chunks (media_hash, scene_index, chunk_index, start_time_ms, end_time_ms, en_text, cn_text, is_merged)
+                    VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+                """, -1, &cStmt, nil)
+                sqlite3_prepare_v2(db, "INSERT INTO sentence_stats (chunk_id, is_flagged_hard) VALUES (?1, ?2)", -1, &sStmt, nil)
+                sqlite3_prepare_v2(db, """
+                    INSERT INTO vocabulary_notes (chunk_id, word, phonetic, definition, context_sentence, created_at)
+                    VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                """, -1, &vStmt, nil)
+                defer {
+                    sqlite3_finalize(cStmt)
+                    sqlite3_finalize(sStmt)
+                    sqlite3_finalize(vStmt)
+                }
+
                 for c in chunks {
-                    var cStmt: OpaquePointer?
-                    sqlite3_prepare_v2(db, """
-                        INSERT INTO subtitle_chunks (media_hash, scene_index, chunk_index, start_time_ms, end_time_ms, en_text, cn_text, is_merged)
-                        VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
-                    """, -1, &cStmt, nil)
                     let sc = (c["sceneIndex"] as? NSNumber)?.int32Value ?? 1
                     let ci = (c["chunkIndex"] as? NSNumber)?.int32Value ?? 1
                     let st = (c["startTimeMs"] as? NSNumber)?.int64Value ?? 0
@@ -281,6 +302,8 @@ final class NativeSqliteStore {
                     let cn = c["cnText"] as? String
                     let merged = ((c["isMerged"] as? Bool) ?? false) ? 1 : 0
 
+                    sqlite3_reset(cStmt)
+                    sqlite3_clear_bindings(cStmt)
                     sqlite3_bind_text(cStmt, 1, mediaHash, -1, SQLITE_TRANSIENT)
                     sqlite3_bind_int(cStmt, 2, sc)
                     sqlite3_bind_int(cStmt, 3, ci)
@@ -294,34 +317,27 @@ final class NativeSqliteStore {
                     }
                     sqlite3_bind_int(cStmt, 8, Int32(merged))
                     sqlite3_step(cStmt)
-                    sqlite3_finalize(cStmt)
 
                     let rowId = sqlite3_last_insert_rowid(db)
                     let isHard = ((c["isFlaggedHard"] as? Bool) ?? false) ? 1 : 0
-                    var sStmt: OpaquePointer?
-                    sqlite3_prepare_v2(db, "INSERT INTO sentence_stats (chunk_id, is_flagged_hard) VALUES (?1, ?2)", -1, &sStmt, nil)
+                    sqlite3_reset(sStmt)
+                    sqlite3_clear_bindings(sStmt)
                     sqlite3_bind_int64(sStmt, 1, rowId)
                     sqlite3_bind_int(sStmt, 2, Int32(isHard))
                     sqlite3_step(sStmt)
-                    sqlite3_finalize(sStmt)
 
                     if let vocabList = c["vocabulary"] as? [[String: Any]] {
-                        let nowVocab = Int64(Date().timeIntervalSince1970)
                         for v in vocabList {
                             guard let word = v["word"] as? String, !word.isEmpty else { continue }
-                            var vStmt: OpaquePointer?
-                            sqlite3_prepare_v2(db, """
-                                INSERT INTO vocabulary_notes (chunk_id, word, phonetic, definition, context_sentence, created_at)
-                                VALUES (?1, ?2, ?3, ?4, ?5, ?6)
-                            """, -1, &vStmt, nil)
+                            sqlite3_reset(vStmt)
+                            sqlite3_clear_bindings(vStmt)
                             sqlite3_bind_int64(vStmt, 1, rowId)
                             sqlite3_bind_text(vStmt, 2, word, -1, SQLITE_TRANSIENT)
                             if let p = v["phonetic"] as? String { sqlite3_bind_text(vStmt, 3, p, -1, SQLITE_TRANSIENT) } else { sqlite3_bind_null(vStmt, 3) }
                             if let d = v["definition"] as? String { sqlite3_bind_text(vStmt, 4, d, -1, SQLITE_TRANSIENT) } else { sqlite3_bind_null(vStmt, 4) }
                             sqlite3_bind_text(vStmt, 5, en, -1, SQLITE_TRANSIENT)
-                            sqlite3_bind_int64(vStmt, 6, nowVocab)
+                            sqlite3_bind_int64(vStmt, 6, now)
                             sqlite3_step(vStmt)
-                            sqlite3_finalize(vStmt)
                         }
                     }
                 }
@@ -616,6 +632,10 @@ final class BundleSchemeHandler: NSObject, WKURLSchemeHandler {
 final class NativePlayerHostView: NSView {
     let player = AVPlayer()
     private let playerLayer = AVPlayerLayer()
+    private var boundaryObserver: Any?
+    private var periodicObserver: Any?
+    private var rangeToken: Int = 0
+    var onPlayerEvent: ((String, Double, Double) -> Void)?
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -636,27 +656,72 @@ final class NativePlayerHostView: NSView {
         CATransaction.commit()
     }
 
+    private func clearObservers() {
+        if let ob = boundaryObserver {
+            player.removeTimeObserver(ob)
+            boundaryObserver = nil
+        }
+        if let ob = periodicObserver {
+            player.removeTimeObserver(ob)
+            periodicObserver = nil
+        }
+    }
+
     func load(path: String) {
+        clearObservers()
         let item = AVPlayerItem(url: URL(fileURLWithPath: path))
         item.audioTimePitchAlgorithm = .spectral
         player.replaceCurrentItem(with: item)
     }
 
     func unload() {
+        clearObservers()
         player.pause()
         player.replaceCurrentItem(with: nil)
     }
 
-    func playRange(startMs: Double, speed: Double) {
+    func playRange(startMs: Double, rawEndMs: Double? = nil, postRollEndMs: Double? = nil, speed: Double) {
+        clearObservers()
+        rangeToken += 1
+        let token = rangeToken
         let target = CMTime(seconds: max(0, startMs / 1000.0), preferredTimescale: 1000)
         player.currentItem?.audioTimePitchAlgorithm = .spectral
         player.seek(to: target, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
-            guard let self = self else { return }
+            guard let self = self, self.rangeToken == token else { return }
+            if let postMs = postRollEndMs, postMs > startMs {
+                let rawMs = rawEndMs ?? postMs
+                var times: [NSValue] = []
+                if rawMs > startMs && rawMs < postMs {
+                    times.append(NSValue(time: CMTime(seconds: rawMs / 1000.0, preferredTimescale: 1000)))
+                }
+                times.append(NSValue(time: CMTime(seconds: postMs / 1000.0, preferredTimescale: 1000)))
+                self.boundaryObserver = self.player.addBoundaryTimeObserver(forTimes: times, queue: .main) { [weak self] in
+                    guard let self = self, self.rangeToken == token else { return }
+                    let info = self.currentTimeInfo()
+                    if info.currentMs >= postMs - 30 {
+                        self.clearObservers()
+                        self.player.pause()
+                        self.onPlayerEvent?("ended", info.currentMs, info.durationMs)
+                    } else if info.currentMs >= rawMs - 30 {
+                        self.onPlayerEvent?("post_roll", info.currentMs, info.durationMs)
+                    }
+                }
+                self.periodicObserver = self.player.addPeriodicTimeObserver(
+                    forInterval: CMTime(seconds: 0.25, preferredTimescale: 1000),
+                    queue: .main
+                ) { [weak self] _ in
+                    guard let self = self, self.rangeToken == token else { return }
+                    let info = self.currentTimeInfo()
+                    self.onPlayerEvent?("time", info.currentMs, info.durationMs)
+                }
+            }
             self.player.rate = Float(max(0.5, min(1.5, speed)))
         }
     }
 
     func pause() {
+        rangeToken += 1
+        clearObservers()
         player.pause()
     }
 
@@ -748,6 +813,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
 
         playerHost = NativePlayerHostView(frame: .zero)
         playerHost.isHidden = true
+        playerHost.onPlayerEvent = { [weak self] type, curMs, durMs in
+            guard let self = self else { return }
+            let js = "window.__ls100PlayerEvent && window.__ls100PlayerEvent({type:'\(type)',currentMs:\(Int(curMs)),durationMs:\(Int(durMs))});"
+            self.webView.evaluateJavaScript(js, completionHandler: nil)
+        }
         containerView.addSubview(playerHost, positioned: .above, relativeTo: webView)
 
         window = NSWindow(
@@ -886,8 +956,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
 
         case "native_player_play_range":
             let startMs = (args["startMs"] as? NSNumber)?.doubleValue ?? 0
+            let rawEndMs = (args["rawEndMs"] as? NSNumber)?.doubleValue
+            let postRollEndMs = (args["postRollEndMs"] as? NSNumber)?.doubleValue
             let speed = (args["speed"] as? NSNumber)?.doubleValue ?? 1.0
-            playerHost.playRange(startMs: startMs, speed: speed)
+            playerHost.playRange(startMs: startMs, rawEndMs: rawEndMs, postRollEndMs: postRollEndMs, speed: speed)
             replyToJs(id: reqId, ok: true, payload: ["ok": true])
 
         case "native_player_pause":

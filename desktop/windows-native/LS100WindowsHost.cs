@@ -320,6 +320,7 @@ namespace LS100Windows
         private readonly string _dbFile;
         private readonly object _lock = new();
         private PersistedDatabase _data;
+        private readonly Dictionary<long, ChunkRecord> _chunkIndex = new();
 
         public LocalStore(string dbFile)
         {
@@ -329,16 +330,25 @@ namespace LS100Windows
             {
                 try
                 {
-                    _data = JsonSerializer.Deserialize<PersistedDatabase>(File.ReadAllText(dbFile)) ?? new PersistedDatabase();
+                    _data = JsonSerializer.Deserialize<PersistedDatabase>(File.ReadAllBytes(dbFile)) ?? new PersistedDatabase();
                 }
                 catch { _data = new PersistedDatabase(); }
             }
             else _data = new PersistedDatabase();
+            RebuildIndex();
+        }
+
+        private void RebuildIndex()
+        {
+            _chunkIndex.Clear();
+            foreach (var s in _data.Sessions.Values)
+                foreach (var c in s.Chunks)
+                    _chunkIndex[c.Id] = c;
         }
 
         private void Flush()
         {
-            File.WriteAllText(_dbFile, JsonSerializer.Serialize(_data, new JsonSerializerOptions { WriteIndented = true }));
+            File.WriteAllBytes(_dbFile, JsonSerializer.SerializeToUtf8Bytes(_data));
         }
 
         public SessionData LoadOrParse(string fileName, string subRaw, string extHint, long fileSize, string? mediaHashOverride = null)
@@ -368,6 +378,7 @@ namespace LS100Windows
                     Chunks = chunks
                 };
                 _data.Sessions[hash] = session;
+                foreach (var c in chunks) _chunkIndex[c.Id] = c;
                 Flush();
                 return session;
             }
@@ -377,18 +388,13 @@ namespace LS100Windows
         {
             lock (_lock)
             {
-                foreach (var s in _data.Sessions.Values)
-                {
-                    var c = s.Chunks.FirstOrDefault(x => x.Id == chunkId);
-                    if (c == null) continue;
-                    c.PlayCount += addPlay;
-                    c.BackspaceCount = Math.Max(c.BackspaceCount, backspaces);
-                    if (mastered) c.IsMastered = true;
-                    if (forceHard.HasValue) c.IsFlaggedHard = forceHard.Value;
-                    else if (backspaces >= 2 || c.PlayCount > 3) c.IsFlaggedHard = true;
-                    Flush();
-                    return;
-                }
+                if (!_chunkIndex.TryGetValue(chunkId, out var c)) return;
+                c.PlayCount += addPlay;
+                c.BackspaceCount = Math.Max(c.BackspaceCount, backspaces);
+                if (mastered) c.IsMastered = true;
+                if (forceHard.HasValue) c.IsFlaggedHard = forceHard.Value;
+                else if (backspaces >= 2 || c.PlayCount > 3) c.IsFlaggedHard = true;
+                Flush();
             }
         }
 
@@ -398,11 +404,14 @@ namespace LS100Windows
             {
                 if (_data.Sessions.TryGetValue(mediaHash, out var s))
                 {
+                    bool changed = s.Media.CurrentStage != stage ||
+                                   (lastChunkId.HasValue && s.Media.LastPlayedChunkId != lastChunkId) ||
+                                   Math.Abs(s.Media.TimelineOffsetMs - offsetMs) > 0.001;
                     s.Media.CurrentStage = stage;
                     if (lastChunkId.HasValue) s.Media.LastPlayedChunkId = lastChunkId;
                     s.Media.TimelineOffsetMs = offsetMs;
                     s.Media.UpdatedAt = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
-                    Flush();
+                    if (changed) Flush();
                 }
             }
         }
@@ -411,33 +420,28 @@ namespace LS100Windows
         {
             lock (_lock)
             {
-                foreach (var s in _data.Sessions.Values)
+                if (!_chunkIndex.TryGetValue(chunkId, out var c)) return 0;
+                var existing = c.Vocabulary.FirstOrDefault(v => string.Equals(v.Word, word, StringComparison.OrdinalIgnoreCase));
+                if (existing != null)
                 {
-                    var c = s.Chunks.FirstOrDefault(x => x.Id == chunkId);
-                    if (c == null) continue;
-                    var existing = c.Vocabulary.FirstOrDefault(v => string.Equals(v.Word, word, StringComparison.OrdinalIgnoreCase));
-                    if (existing != null)
-                    {
-                        if (!string.IsNullOrEmpty(phonetic)) existing.Phonetic = phonetic;
-                        if (!string.IsNullOrEmpty(definition)) existing.Definition = definition;
-                        if (!string.IsNullOrEmpty(context)) existing.ContextSentence = context;
-                        Flush();
-                        return existing.Id;
-                    }
-                    long id = _data.NextVocabId++;
-                    c.Vocabulary.Add(new VocabEntry
-                    {
-                        Id = id,
-                        ChunkId = chunkId,
-                        Word = word,
-                        Phonetic = phonetic,
-                        Definition = definition,
-                        ContextSentence = context
-                    });
+                    if (!string.IsNullOrEmpty(phonetic)) existing.Phonetic = phonetic;
+                    if (!string.IsNullOrEmpty(definition)) existing.Definition = definition;
+                    if (!string.IsNullOrEmpty(context)) existing.ContextSentence = context;
                     Flush();
-                    return id;
+                    return existing.Id;
                 }
-                return 0;
+                long id = _data.NextVocabId++;
+                c.Vocabulary.Add(new VocabEntry
+                {
+                    Id = id,
+                    ChunkId = chunkId,
+                    Word = word,
+                    Phonetic = phonetic,
+                    Definition = definition,
+                    ContextSentence = context
+                });
+                Flush();
+                return id;
             }
         }
 
@@ -565,6 +569,7 @@ namespace LS100Windows
                     Chunks = chunks
                 };
                 _data.Sessions[hash] = session;
+                foreach (var c in chunks) _chunkIndex[c.Id] = c;
                 Flush();
                 return session;
             }
@@ -637,6 +642,7 @@ namespace LS100Windows
             {
                 if (_data.Sessions.Remove(mediaHash))
                 {
+                    RebuildIndex();
                     Flush();
                     return true;
                 }

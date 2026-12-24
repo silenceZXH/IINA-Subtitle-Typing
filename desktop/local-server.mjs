@@ -12,7 +12,7 @@ import {
   build100lsJson,
   buildAnkiCsv,
   buildMarkdownNotes,
-} from "./core/engine.mjs";
+} from "./ui/engine.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const UI_DIR = path.join(__dirname, "ui");
@@ -24,6 +24,9 @@ export function createSqliteStore(dbFilePath) {
   db.exec(`
     PRAGMA foreign_keys = ON;
     PRAGMA journal_mode = WAL;
+    PRAGMA synchronous = NORMAL;
+    PRAGMA temp_store = MEMORY;
+    PRAGMA cache_size = -16000;
 
     CREATE TABLE IF NOT EXISTS media_records (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -106,10 +109,29 @@ export function createSqliteStore(dbFilePath) {
         )
         .all(mediaHash);
 
-      const vStmt = db.prepare(
-        `SELECT id, chunk_id, word, phonetic, definition, context_sentence
-         FROM vocabulary_notes WHERE chunk_id = ? ORDER BY id ASC`
-      );
+      const vRows = db
+        .prepare(
+          `SELECT v.id, v.chunk_id, v.word, v.phonetic, v.definition, v.context_sentence
+           FROM vocabulary_notes v
+           JOIN subtitle_chunks c ON c.id = v.chunk_id
+           WHERE c.media_hash = ?
+           ORDER BY v.id ASC`
+        )
+        .all(mediaHash);
+      const vocabByChunk = new Map();
+      for (const v of vRows) {
+        const cid = Number(v.chunk_id);
+        let arr = vocabByChunk.get(cid);
+        if (!arr) { arr = []; vocabByChunk.set(cid, arr); }
+        arr.push({
+          id: Number(v.id),
+          chunkId: cid,
+          word: v.word,
+          phonetic: v.phonetic,
+          definition: v.definition,
+          contextSentence: v.context_sentence,
+        });
+      }
 
       const chunks = cRows.map((r) => ({
         id: Number(r.id),
@@ -127,14 +149,7 @@ export function createSqliteStore(dbFilePath) {
         backspaceCount: Number(r.backspace_count),
         isMastered: Boolean(r.is_mastered),
         isFlaggedHard: Boolean(r.is_flagged_hard),
-        vocabulary: vStmt.all(r.id).map((v) => ({
-          id: Number(v.id),
-          chunkId: Number(v.chunk_id),
-          word: v.word,
-          phonetic: v.phonetic,
-          definition: v.definition,
-          contextSentence: v.context_sentence,
-        })),
+        vocabulary: vocabByChunk.get(Number(r.id)) || [],
       }));
 
       return {

@@ -1,6 +1,6 @@
 /**
  * 100LS 跨端核心算法同构模块 (ES Module)
- * 与 desktop/src-tauri/src/{hash,subtitle,chunker,export}.rs 及 Android TV 端 1:1 语义对齐
+ * 与 macOS / Windows / Android TV 端 1:1 语义对齐
  */
 
 export const DEFAULT_CHUNKER_CONFIG = {
